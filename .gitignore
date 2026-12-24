@@ -1,0 +1,43 @@
+# Environment
+.env
+.env.local
+
+# Java / Maven
+backend-java/**/target/
+*.jar
+*.war
+*.log
+
+# Python
+ai-service/.venv/
+ai-service/__pycache__/
+ai-service/**/__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Node / Vue
+frontend/**/node_modules/
+frontend/**/dist/
+frontend/**/.vite/
+
+# Runtime logs & pids
+.runtime-logs/
+.runtime-pids/
+
+# IDE & OS
+.idea/
+.openidea/
+.vscode/
+*.iml
+.DS_Store
+
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+.npmrc
+.netrc

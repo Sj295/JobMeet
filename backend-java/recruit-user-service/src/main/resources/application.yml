@@ -1,0 +1,28 @@
+server:
+  port: 8101
+
+spring:
+  application:
+    name: recruit-user-service
+  cloud:
+    service-registry:
+      auto-registration:
+        enabled: ${NACOS_ENABLED:false}
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        register-enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/recruit_user?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false
+
+jobmeet:
+  jwt:
+    secret: ${JWT_SECRET}
+    expire-seconds: 86400

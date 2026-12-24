@@ -1,0 +1,88 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: recruit-gateway
+  cloud:
+    service-registry:
+      auto-registration:
+        enabled: ${NACOS_ENABLED:false}
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        register-enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+        ephemeral: true
+    gateway:
+      globalcors:
+        add-to-simple-url-handler-mapping: true
+        cors-configurations:
+          '[/**]':
+            allowedOriginPatterns: "*"
+            allowedMethods: "*"
+            allowedHeaders: "*"
+            allowCredentials: true
+      default-filters:
+        - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials RETAIN_FIRST
+      httpclient:
+        connect-timeout: 3000
+        response-timeout: 45s
+      routes:
+        - id: recruit-bff
+          uri: ${BFF_SERVICE_URL:http://127.0.0.1:8081}
+          predicates:
+            - Path=/api/bff/**
+        - id: recruit-user-service
+          uri: ${USER_SERVICE_URL:http://127.0.0.1:8101}
+          predicates:
+            - Path=/api/auth/**,/api/users/**
+        - id: recruit-company-service
+          uri: ${COMPANY_SERVICE_URL:http://127.0.0.1:8102}
+          predicates:
+            - Path=/api/companies/**,/api/admin/companies/**
+        - id: recruit-job-service
+          uri: ${JOB_SERVICE_URL:http://127.0.0.1:8103}
+          predicates:
+            - Path=/api/jobs/**,/api/dict/**
+        - id: recruit-resume-service
+          uri: ${RESUME_SERVICE_URL:http://127.0.0.1:8104}
+          predicates:
+            - Path=/api/resumes/**
+        - id: recruit-application-service
+          uri: ${APPLICATION_SERVICE_URL:http://127.0.0.1:8105}
+          predicates:
+            - Path=/api/applications/**
+        - id: recruit-interview-service
+          uri: ${INTERVIEW_SERVICE_URL:http://127.0.0.1:8106}
+          predicates:
+            - Path=/api/interviews/**,/api/offers/**
+        - id: recruit-jobfair-service
+          uri: ${JOBFAIR_SERVICE_URL:http://127.0.0.1:8107}
+          predicates:
+            - Path=/api/jobfairs/**
+        - id: recruit-notification-service
+          uri: ${NOTIFICATION_SERVICE_URL:http://127.0.0.1:8108}
+          predicates:
+            - Path=/api/notifications/**
+        - id: recruit-analytics-service
+          uri: ${ANALYTICS_SERVICE_URL:http://127.0.0.1:8109}
+          predicates:
+            - Path=/api/analytics/**
+        - id: python-ai-service
+          uri: ${AI_SERVICE_URL:http://127.0.0.1:8200}
+          predicates:
+            - Path=/api/ai/**
+          filters:
+            - RewritePath=/api/ai/(?<segment>.*), /api/v1/${segment}
+
+jobmeet:
+  jwt:
+    secret: ${JWT_SECRET}
+    expire-seconds: 86400
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

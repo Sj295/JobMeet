@@ -1,0 +1,26 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: recruit-bff
+  cloud:
+    service-registry:
+      auto-registration:
+        enabled: ${NACOS_ENABLED:false}
+    nacos:
+      discovery:
+        enabled: ${NACOS_ENABLED:false}
+        register-enabled: ${NACOS_ENABLED:false}
+        server-addr: ${NACOS_SERVER_ADDR:127.0.0.1:8848}
+
+jobmeet:
+  services:
+    company: ${COMPANY_SERVICE_URL:http://127.0.0.1:8102}
+    job: ${JOB_SERVICE_URL:http://127.0.0.1:8103}
+    resume: ${RESUME_SERVICE_URL:http://127.0.0.1:8104}
+    application: ${APPLICATION_SERVICE_URL:http://127.0.0.1:8105}
+    interview: ${INTERVIEW_SERVICE_URL:http://127.0.0.1:8106}
+    notification: ${NOTIFICATION_SERVICE_URL:http://127.0.0.1:8108}
+    analytics: ${ANALYTICS_SERVICE_URL:http://127.0.0.1:8109}
+    ai: ${AI_SERVICE_URL:http://127.0.0.1:8200}

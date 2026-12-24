@@ -1,2 +1,53 @@
-# JobMeet
-职遇 JobMeet · 从一句话找工作到面试与 Offer，让求职者和招聘团队在同一条流程里看见彼此。Vue 3 · Spring Boot · FastAPI · LangGraph
+![职遇 JobMeet · 从一句话找工作，到下一次见面](docs/cover.svg)
+
+> “我在北京做了三年 Java，想转 AI 应用开发，月薪希望在 25K 以上。”
+
+把这句话输进职遇的搜索框，看看系统识别出了哪些条件，再挑一个感兴趣的岗位。你可以拿同一份简历做诊断、投递，收到邀请后参加面试。切到招聘端，就能沿着这次投递，看到候选人的回答和面试报告。
+
+[本地启动](#本地启动) · [试一轮招聘](#试一轮招聘) · [系统设计](docs/architecture.md) · [联调脚本](scripts/e2e-verify.py)
+
+## 试一轮招聘
+
+三个入口可以同时打开。本地演示账号的密码均为 `123456`，只用于开发环境。
+
+| 入口 | 账号 | 从这里开始 |
+| --- | --- | --- |
+| [求职端](http://127.0.0.1:5174) | `cand_demo` | 搜索岗位，打开简历诊断，看看哪些项目经历值得补充细节 |
+| [招聘端](http://127.0.0.1:5173) | `hr_demo` | 从几个关键词起草职位，查看投递，邀请候选人参加面试 |
+| [管理端](http://127.0.0.1:5175) | `admin` | 维护技能同义词，核对模型调用、耗时和降级记录 |
+
+试着在面试里只回答一句“做过 AI 项目”，看看面试官如何追问。再补充你做了什么、为什么这么选、结果如何。招聘团队可以对照原始回答复核评分，录用决定由人来做。
+
+## 本地启动
+
+准备 JDK 21、Maven、Python 3.11+、uv、Node.js 20+、npm 和 Docker Compose。以下命令在仓库根目录运行。
+
+```bash
+python3 scripts/init-env.py
+docker compose --env-file .env -f deploy/docker-compose.yml up -d --wait mysql redis
+make ai-install front-install java-build
+bash scripts/start-all.sh
+bash scripts/start-frontends.sh
+```
+
+初始化脚本生成本机专用的数据库密码、JWT 密钥和回调令牌，已有的 `.env` 会保留。首次启动 MySQL 会导入[演示数据](deploy/mysql/init)。复用旧数据卷时，请沿用该实例的数据库密码。
+
+网关在 `8080`，AI 服务在 `8200`。启动日志在 `.runtime-logs/`。运行 `bash scripts/stop-all.sh` 停止应用，运行 `make infra-down` 停止中间件。
+
+### 使用百炼
+
+不填密钥也能体验规则模式。要使用真实模型，在根目录 `.env` 填写 `DASHSCOPE_API_KEY` 后重启应用。默认对话模型为 `deepseek-v4.1-flash-1214`，向量模型为 `text-embedding-v3`。如果同时填写了 `LLM_API_KEY`，对话服务优先使用它。
+
+```bash
+make verify
+ai-service/.venv/bin/python scripts/e2e-verify.py --bailian
+```
+
+第二条命令会通过三个前端代理走完一次招聘流程，更新演示企业和词典，写入职位、投递、面试及 Offer。它会把测试输入发往百炼并消耗额度，请仅使用演示库和虚构简历。脚本比较运行前后的计数，任一智能体漏调、出错或降级都会报错。运行期间请避免并发操作。
+
+## 顺着一次投递读代码
+
+1. [Vue 三端](frontend) 通过网关提交请求，工作台由 [BFF](backend-java/recruit-bff) 聚合数据。
+2. [投递服务](backend-java/recruit-application-service) 校验重复提交和状态流转，调用 [人岗匹配](ai-service/app/agents/matching_agent.py) 分析简历与岗位的差距。
+3. [面试服务](backend-java/recruit-interview-service) 保存每轮问答，[面试智能体](ai-service/app/agents/interview_agent.py) 处理追问与评估。
+4. [模型适配层](ai-service/app/core/llm_factory.py) 校验结构化输出。模型不可用时，[规则引擎](ai-service/app/fallback/engine.py) 接手，管理端可以看到降级次数。

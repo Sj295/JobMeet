@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 292" role="img" aria-label="职遇 JobMeet · 从一句话找工作，到下一次见面">
+  <defs>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1.4" fill="#a4ded0" opacity=".22"/></pattern>
+  </defs>
+  <rect width="1080" height="292" rx="22" fill="#103f39"/>
+  <rect x="552" width="506" height="292" fill="url(#dots)"/>
+  <g font-family="Inter, PingFang SC, Microsoft YaHei, sans-serif">
+    <text x="62" y="75" font-size="17" font-weight="600" fill="#92dfc9" letter-spacing="4">职遇</text>
+    <text x="58" y="166" font-size="88" font-weight="700" letter-spacing="-4" fill="#fffdf5">JobMeet<tspan fill="#ffbf75">.</tspan></text>
+    <text x="64" y="226" font-size="25" fill="#dbf5eb">从一句话找工作，到下一次见面。</text>
+  </g>
+  <g transform="rotate(-9 760 140)">
+    <path d="M625 68h158a24 24 0 0 1 24 24v70a24 24 0 0 1-24 24h-97l-46 34v-34h-15a24 24 0 0 1-24-24V92a24 24 0 0 1 24-24" fill="#94e5ca"/>
+    <circle cx="664" cy="126" r="11" fill="#103f39"/><circle cx="701" cy="126" r="11" fill="#103f39"/>
+    <circle cx="738" cy="126" r="11" fill="#103f39"/>
+  </g>
+  <g transform="rotate(8 878 163)">
+    <path d="M804 102h134a24 24 0 0 1 24 24v68a24 24 0 0 1-24 24h-12v32l-44-32h-78a24 24 0 0 1-24-24v-68a24 24 0 0 1 24-24" fill="#ffbf75"/>
+    <path d="M842 161l20 20 38-42" stroke="#103f39" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  </g>
+  <path d="M913 35q2 27 28 29-26 2-28 29-2-27-28-29 26-2 28-29" fill="#fffdf5"/>
+</svg>

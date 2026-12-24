@@ -1,0 +1,23 @@
+# Nacos 共享配置模板 (Data ID: recruit-shared.yaml, Group: DEFAULT_GROUP)
+# AP/CP 实践说明:
+# - 微服务临时实例注册采用 AP (Distro 协议)，网络分区时优先保障服务发现可用性
+# - 本文件承载的配置中心数据采用 CP (Raft 协议)，保障路由/超时/降级规则强一致性
+
+jobmeet:
+  jwt:
+    secret: ${JWT_SECRET}
+    expire-seconds: 86400
+  internal:
+    callback-token: ${INTERNAL_CALLBACK_TOKEN}
+  ai:
+    service-url: ${AI_SERVICE_URL:http://127.0.0.1:8200}
+    sync-timeout-ms: 15000
+    fallback-enabled: true
+  kafka:
+    enabled: ${KAFKA_ENABLED:false}
+    topics:
+      job-sync-es: job.sync.es
+      application-submitted: application.submitted
+      ai-match-result: ai.match.result
+      interview-completed: interview.completed
+      notification-dispatch: notification.dispatch
