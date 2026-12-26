@@ -131,7 +131,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
         return path.startsWith("/api/ai/jd/") || path.startsWith("/api/ai/analytics/");
     }
 
-    private Mono<Void> errorResponse(ServerWebExchange exchange, HttpStatus status, int code, String message) {
+    static Mono<Void> errorResponse(ServerWebExchange exchange, HttpStatus status, int code, String message) {
         exchange.getResponse().setStatusCode(status);
         exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
         String body = "{\"code\":" + code + ",\"message\":\"" + message + "\",\"data\":null}";

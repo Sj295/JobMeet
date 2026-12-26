@@ -61,7 +61,7 @@ public class JobPosting {
     @Column(nullable = false)
     private Integer headcount = 1;
 
-    @Column(name = "view_count", nullable = false)
+    @Column(name = "view_count", nullable = false, updatable = false)
     private Integer viewCount = 0;
 
     @Column(name = "created_at")

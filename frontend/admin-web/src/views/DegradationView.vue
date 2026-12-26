@@ -125,42 +125,27 @@ const totalDailyFallbacks = computed(() =>
           <h2 class="section-title">最近模型异常诊断</h2>
           <div class="section-subtitle">当外部模型接口超时或返回异常时，系统自动切换至本地规则引擎并返回完整业务结果</div>
         </div>
-        <span
-          class="status-pill"
-          :class="
-            store.aiHealth.value.lastLlmError
-              ? 'danger'
-              : store.aiHealth.value.mode === 'llm'
-              ? 'success'
-              : 'warning'
-          "
-        >
+        <span class="status-pill" :class="store.aiStatus.value.tone">
           <span class="status-dot" />
-          <span>
-            {{
-              store.aiHealth.value.status !== 'UP'
-                ? 'AI 服务离线'
-                : store.aiHealth.value.lastLlmError
-                ? '存在模型异常记录'
-                : store.aiHealth.value.mode === 'llm'
-                ? '大模型通道正常'
-                : '当前处于规则兜底模式'
-            }}
-          </span>
+          <span>{{ store.aiStatus.value.label }}</span>
         </span>
       </div>
 
       <div v-if="store.aiHealth.value.status !== 'UP'" class="err-detail mt-12">
-        Python AI 服务当前不可达，请检查 8200 端口运行状态及 Gateway 代理连通性。
+        无法获取 AI 状态，请检查 8200 端口和网关连接。
       </div>
-      <div v-else-if="store.aiHealth.value.lastLlmError" class="err-detail mt-12">
-        {{ store.aiHealth.value.lastLlmError }}
+      <div v-else-if="store.aiHealth.value.lastLlmError || store.aiHealth.value.lastEmbeddingError" class="err-detail mt-12">
+        <div v-if="store.aiHealth.value.lastLlmError">对话模型 {{ store.aiHealth.value.lastLlmError }}</div>
+        <div v-if="store.aiHealth.value.lastEmbeddingError">向量模型 {{ store.aiHealth.value.lastEmbeddingError }}</div>
       </div>
       <div v-else-if="store.aiHealth.value.mode !== 'llm'" class="warn-detail mt-12">
-        当前未配置外部大模型 API Key 或主动运行于确定性规则兜底模式，所有智能体调用均平滑交由本地规则引擎处理，未发生未捕获异常错误栈。
+        未配置外部模型密钥或已手动开启规则模式。
+      </div>
+      <div v-else-if="!store.aiMetrics.value.llmCalls" class="warn-detail mt-12">
+        已配置模型，尚未收到有效的模型结果。
       </div>
       <div v-else class="ok-detail mt-12">
-        当前外部大模型通道通信正常，未捕获最近一次异常错误栈。
+        最近一次模型调用成功。
       </div>
     </div>
 

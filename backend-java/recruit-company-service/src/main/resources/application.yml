@@ -21,3 +21,7 @@ spring:
     hibernate:
       ddl-auto: none
     open-in-view: false
+
+jobmeet:
+  services:
+    user: ${USER_SERVICE_URL:http://127.0.0.1:8101}

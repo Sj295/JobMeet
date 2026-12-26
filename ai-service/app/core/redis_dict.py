@@ -28,6 +28,7 @@ DEFAULT_DICTIONARY: dict[str, dict[str, list[str]]] = {
     "CITY": {
         "北京": ["北京", "bj", "帝都", "海淀", "朝阳", "中关村"],
         "上海": ["上海", "sh", "魔都", "张江", "浦东"],
+        "南京": ["南京", "nj", "建邺", "江宁"],
         "深圳": ["深圳", "sz", "南山", "福田"],
         "杭州": ["杭州", "hz", "余杭", "滨江"],
         "广州": ["广州", "gz", "天河"],
@@ -54,9 +55,8 @@ class IntentDictionaryService:
             json.dumps(DEFAULT_DICTIONARY, ensure_ascii=False)
         )
         self._redis = None
-        self._last_redis_attempt: float = 0.0
+        self._last_redis_attempt: float = -self.RECONNECT_BACKOFF_SECONDS
         self._cache_expires_at: float = 0.0
-        self._init_redis()
 
     def _init_redis(self) -> None:
         self._last_redis_attempt = time.monotonic()

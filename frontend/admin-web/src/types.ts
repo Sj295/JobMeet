@@ -86,6 +86,7 @@ export interface JobPosting {
 }
 
 export interface IntentDictionary {
+  syncedRedis?: boolean | null
   id: number
   dictType: 'SKILL' | 'CITY' | 'ROLE' | 'BENEFIT' | string
   canonicalTerm: string
@@ -96,6 +97,12 @@ export interface IntentDictionary {
 }
 
 export interface JobFair {
+  address?: string | null
+  registrationDeadline?: string | null
+  registrationClosed?: boolean
+  companyLimit?: number | null
+  candidateLimit?: number | null
+  needAudit?: boolean
   id: number
   title: string
   theme: string
@@ -130,6 +137,7 @@ export interface JobFairExtendedMeta {
 }
 
 export interface JobFairRegistration {
+  reviewStatus?: 'PENDING' | 'APPROVED' | 'REJECTED'
   id: number
   fairId: number
   participantType: 'COMPANY' | 'CANDIDATE' | string
@@ -187,6 +195,8 @@ export interface AiHealth {
   llmBaseUrl?: string
   llmModel?: string
   lastLlmError?: string | null
+  lastEmbeddingError?: string | null
+  embeddingModel?: string
   mode: string
   agents: string[]
 }
@@ -198,6 +208,12 @@ export interface AgentStat {
 }
 
 export interface AiMetrics {
+  lastResponseModel?: string | null
+  inputTokens?: number
+  outputTokens?: number
+  embeddingCalls?: number
+  embeddingFallbacks?: number
+  embeddingErrors?: number
   uptimeSeconds?: number
   totalCalls: number
   llmCalls: number

@@ -248,6 +248,12 @@ export interface FunnelTotals {
 }
 
 export interface JobFair {
+  address?: string | null
+  registrationDeadline?: string | null
+  registrationClosed?: boolean
+  companyLimit?: number | null
+  candidateLimit?: number | null
+  needAudit?: boolean
   id: number
   title: string
   theme: string
@@ -261,6 +267,7 @@ export interface JobFair {
 }
 
 export interface JobFairRegistration {
+  reviewStatus?: 'PENDING' | 'APPROVED' | 'REJECTED'
   id: number
   fairId: number
   participantType: string
@@ -305,6 +312,7 @@ export interface HrChatThread {
 }
 
 export interface QaChatMessage {
+  engine?: string
   id: string
   role: 'user' | 'assistant'
   content: string

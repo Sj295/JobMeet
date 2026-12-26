@@ -278,7 +278,7 @@ const aiCareerTip = computed(() => {
           >
             <span class="parsed-title">
               <Icon name="sparkles" :size="13" />
-              AI 已解析筛选条件（可点击删除调整）：
+              {{ store.parsedIntent.value.engine === 'llm' ? '大模型解析' : '规则解析' }} · 点击 × 调整筛选
             </span>
             <span v-if="editableFilters.city" class="parsed-chip">
               城市：{{ editableFilters.city }}

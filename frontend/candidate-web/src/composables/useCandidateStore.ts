@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { http, parseJsonArray, parseJsonObject, setUnauthorizedHandler, TOKEN_KEY, unwrap } from '../api'
 import type {
   ApplicationEventLog,
@@ -44,7 +44,7 @@ const VALID_ROUTES: CandidateRoute[] = [
 
 function readStorage<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key)
+    const raw = localStorage.getItem(`${key}:${user.value?.id ?? 'guest'}`)
     return raw ? (JSON.parse(raw) as T) : fallback
   } catch {
     return fallback
@@ -53,7 +53,7 @@ function readStorage<T>(key: string, fallback: T): T {
 
 function writeStorage<T>(key: string, val: T) {
   try {
-    localStorage.setItem(key, JSON.stringify(val))
+    localStorage.setItem(`${key}:${user.value?.id ?? 'guest'}`, JSON.stringify(val))
   } catch {
     // ignore quota
   }
@@ -87,6 +87,7 @@ let pendingAfterAuth: (() => void) | null = null
 
 // Loading flags
 const loadingJobs = ref(false)
+let searchSequence = 0
 const loadingWorkspace = ref(false)
 const loadingJobFairs = ref(false)
 const loadingCompanies = ref(false)
@@ -114,12 +115,24 @@ const jobfairs = ref<JobFair[]>([])
 const myFairRegistrations = ref<JobFairRegistration[]>([])
 
 // Persisted UX data (favorites, recent views, AI sessions, chat threads)
-const favoriteJobIds = ref<number[]>(readStorage(FAVORITES_KEY, []))
-const recentJobIds = ref<number[]>(readStorage(RECENT_VIEWS_KEY, []))
-const assistantSessions = ref<AssistantSession[]>(readStorage(AI_SESSIONS_KEY, []))
-const activeAssistantSessionId = ref<string>(assistantSessions.value[0]?.id || '')
-const chatThreads = ref<ChatThread[]>(readStorage(CHAT_THREADS_KEY, []))
-const activeThreadId = ref<string>(chatThreads.value[0]?.id || '')
+const favoriteJobIds = ref<number[]>([])
+const recentJobIds = ref<number[]>([])
+const assistantSessions = ref<AssistantSession[]>([])
+const activeAssistantSessionId = ref('')
+const pendingAssistantActionId = ref('')
+const chatThreads = ref<ChatThread[]>([])
+const activeThreadId = ref('')
+
+// 仅在确认身份后恢复该账号的会话，旧版未标明归属的记录不自动导入。
+watch(() => user.value?.id, (id) => {
+  if (loggedIn.value && !id) return
+  favoriteJobIds.value = readStorage(FAVORITES_KEY, [])
+  recentJobIds.value = readStorage(RECENT_VIEWS_KEY, [])
+  assistantSessions.value = readStorage(AI_SESSIONS_KEY, [])
+  activeAssistantSessionId.value = assistantSessions.value[0]?.id || ''
+  chatThreads.value = readStorage(CHAT_THREADS_KEY, [])
+  activeThreadId.value = chatThreads.value[0]?.id || ''
+}, { immediate: true, flush: 'sync' })
 
 // Toasts
 const toasts = ref<ToastItem[]>([])
@@ -223,12 +236,7 @@ export function useCandidateStore() {
     myFairRegistrations.value = []
     activeInterviewId.value = null
     practiceMode.value = false
-    favoriteJobIds.value = []
-    recentJobIds.value = []
-    assistantSessions.value = []
-    activeAssistantSessionId.value = ''
-    chatThreads.value = []
-    activeThreadId.value = ''
+    pendingAfterAuth = null
   }
 
   function logout() {
@@ -317,13 +325,16 @@ export function useCandidateStore() {
   }
 
   async function loadPublicJobs(silent = false) {
+    const seq = ++searchSequence
     loadingJobs.value = true
     try {
       const jobs = await unwrap<JobPosting[]>(http.get('/jobs/public'))
       const list = Array.isArray(jobs) ? jobs : []
       allPublicJobs.value = list
-      parsedIntent.value = null
-      searchResults.value = list.map((job) => ({ relevanceScore: 100, job }))
+      if (seq === searchSequence) {
+        parsedIntent.value = null
+        searchResults.value = list.map((job) => ({ relevanceScore: 100, job }))
+      }
       if (viewingJobId.value && !viewingJob.value) {
         const cached = list.find((j) => j.id === viewingJobId.value) || null
         viewingJob.value = cached
@@ -334,9 +345,9 @@ export function useCandidateStore() {
         })
       }
     } catch (e: any) {
-      if (!silent) showToast(`加载职位失败：${e.message}`, 'error')
+      if (!silent && seq === searchSequence) showToast(`加载职位失败：${e.message}`, 'error')
     } finally {
-      loadingJobs.value = false
+      if (seq === searchSequence) loadingJobs.value = false
     }
   }
 
@@ -381,15 +392,17 @@ export function useCandidateStore() {
       await loadPublicJobs()
       return
     }
+    const seq = ++searchSequence
     loadingJobs.value = true
     try {
       const res = await unwrap<any>(http.get('/jobs/search', { params: { q: effectiveQ } }))
+      if (seq !== searchSequence) return
       parsedIntent.value = res.parsedIntent || null
       searchResults.value = Array.isArray(res.items) ? res.items : []
     } catch (e: any) {
-      showToast(`搜索失败：${e.message}`, 'error')
+      if (seq === searchSequence) showToast(`搜索失败：${e.message}`, 'error')
     } finally {
-      loadingJobs.value = false
+      if (seq === searchSequence) loadingJobs.value = false
     }
   }
 
@@ -408,10 +421,13 @@ export function useCandidateStore() {
   }
 
   async function loadWorkspace(silent = false) {
-    if (!loggedIn.value) return
+    const owner = user.value?.id
+    if (!loggedIn.value || !owner) return
     loadingWorkspace.value = true
     try {
       const ws = await unwrap<any>(http.get('/bff/candidate/workspace'))
+      if (owner !== user.value?.id) return
+      if (ws.partial) showToast('部分求职数据暂未加载，请稍后刷新', 'warning')
       resumes.value = Array.isArray(ws.resumes) ? ws.resumes : []
       applications.value = Array.isArray(ws.applications) ? ws.applications : []
       offers.value = Array.isArray(ws.offers) ? ws.offers : []
@@ -518,7 +534,7 @@ export function useCandidateStore() {
         matchedSkills: detail?.matchedSkills?.length ? detail.matchedSkills : matchedSkills,
         missingSkills: detail?.missingSkills?.length ? detail.missingSkills : missingSkills,
         dimensions,
-        basisLabel: 'AI 投递评估结果'
+        basisLabel: existingApp.matchEngine === 'llm' ? '大模型投递评估' : '投递匹配评估'
       }
     }
 
@@ -550,7 +566,7 @@ export function useCandidateStore() {
       matchedSkills,
       missingSkills,
       dimensions,
-      basisLabel: '基于当前在线简历实时计算'
+      basisLabel: '本地简历匹配预估'
     }
   }
 
@@ -596,15 +612,23 @@ export function useCandidateStore() {
     return saved
   }
 
-  async function diagnoseResume(resumeId: number): Promise<ResumeDiagnosis | null> {
-    const res = await unwrap<any>(http.post(`/resumes/${resumeId}/ai-diagnose`))
-    const diag: ResumeDiagnosis | null = res.data?.diagnosis || res.diagnosis || null
+  async function diagnoseResume(resumeId: number, job?: JobPosting) {
+    const context = job ? {
+      targetRole: job.title.slice(0, 128),
+      jobDescription: [parseJsonArray(job.skillsJson).join('、'), job.requirements, job.description]
+        .filter(Boolean).join('\n').slice(0, 4000) || job.title
+    } : undefined
+    const res = await unwrap<{ engine: string; data: { diagnosis: ResumeDiagnosis } }>(
+      http.post(`/resumes/${resumeId}/ai-diagnose`, context)
+    )
+    const diag = res.data?.diagnosis
+    if (!diag) throw new Error('诊断结果为空，请重试')
     const target = resumes.value.find((r) => r.id === resumeId)
-    if (target && diag) {
+    if (target && !job) {
       target.aiDiagnosisScore = diag.score
       target.aiDiagnosisJson = JSON.stringify(diag)
     }
-    return diag
+    return { diagnosis: diag, engine: res.engine }
   }
 
   async function applyJob(job: JobPosting): Promise<JobApplication | null> {
@@ -647,7 +671,7 @@ export function useCandidateStore() {
     ensureChatThreadForJob(job, res)
     showToast(
       res.matchScore != null
-        ? `投递成功！AI 综合匹配度 ${Math.round(res.matchScore)} 分`
+        ? `投递成功！${res.matchEngine === 'llm' ? '大模型' : '规则'}匹配度 ${Math.round(res.matchScore)} 分`
         : '投递成功，已同步至企业招聘工作台',
       'success'
     )
@@ -683,6 +707,8 @@ export function useCandidateStore() {
     )
     if (!synced) {
       await loadWorkspace(true)
+      showToast('已回复 Offer，投递进度尚未同步，请刷新确认', 'warning')
+      return
     }
     showToast(
       action === 'ACCEPT' ? '恭喜！已接受 Offer 并完成入职确认' : '已婉拒该 Offer',
@@ -714,7 +740,7 @@ export function useCandidateStore() {
       const updated = await unwrap<NotificationMessage>(http.post(`/notifications/${item.id}/read`))
       item.isRead = updated.isRead ?? 1
     } catch {
-      item.isRead = 1
+      showToast('标记已读失败，请稍后重试', 'warning')
     }
   }
 
@@ -724,9 +750,10 @@ export function useCandidateStore() {
     try {
       await unwrap(http.post('/notifications/read-all'))
     } catch {
-      await Promise.allSettled(unread.map((n) => http.post(`/notifications/${n.id}/read`)))
+      showToast('批量标记失败，请稍后重试', 'warning')
+      return
     }
-    notifications.value.forEach((n) => (n.isRead = 1))
+    unread.forEach((n) => (n.isRead = 1))
     showToast('已将全部消息标为已读', 'success')
   }
 
@@ -869,7 +896,7 @@ export function useCandidateStore() {
     assistantSessions.value = [session, ...assistantSessions.value].slice(0, 20)
     activeAssistantSessionId.value = session.id
     saveAssistantSessions()
-    return session
+    return assistantSessions.value[0]
   }
 
   function openAssistantWithAction(
@@ -881,7 +908,7 @@ export function useCandidateStore() {
       resume: job ? `针对 ${job.title} 优化简历` : 'AI 简历诊断优化',
       'mock-interview': job ? `模拟面试 · ${job.title}` : 'AI 模拟面试'
     }
-    createAssistantSession(mode, titleMap[mode], job?.id ?? null)
+    pendingAssistantActionId.value = createAssistantSession(mode, titleMap[mode], job?.id ?? null).id
     navigate('ai-assistant')
   }
 
@@ -988,6 +1015,7 @@ export function useCandidateStore() {
     recentViewedJobs,
     assistantSessions,
     activeAssistantSessionId,
+    pendingAssistantActionId,
     chatThreads,
     activeThreadId,
     toasts,

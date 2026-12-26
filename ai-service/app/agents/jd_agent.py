@@ -11,12 +11,15 @@ from app.fallback.engine import SENSITIVE_PATTERNS, fallback_generate_jd
 from app.schemas.contracts import JDGeneratedBody, JDGenerateRequest, JDGenerateResponse
 
 
-class JDState(TypedDict, total=False):
-    request: JDGenerateRequest
+class JDUpdate(TypedDict, total=False):
     normalized_skills: list[str]
     generated: JDGeneratedBody
     engine: str
     trace_nodes: list[str]
+
+
+class JDState(JDUpdate):
+    request: JDGenerateRequest
 
 
 def _dedup_case_insensitive(items: list[str]) -> list[str]:
@@ -33,7 +36,7 @@ def _dedup_case_insensitive(items: list[str]) -> list[str]:
     return out
 
 
-async def normalize_node(state: JDState) -> JDState:
+async def normalize_node(state: JDState) -> JDUpdate:
     req = state["request"]
     matched = dict_service.match_terms(f"{req.title} {' '.join(req.keywords)} {req.extraRequirements}")
     skills = _dedup_case_insensitive([*req.keywords, *matched["SKILL"]])
@@ -43,7 +46,7 @@ async def normalize_node(state: JDState) -> JDState:
     }
 
 
-async def generate_node(state: JDState) -> JDState:
+async def generate_node(state: JDState) -> JDUpdate:
     req = state["request"]
     skills = state.get("normalized_skills", [])
     prompt = (
@@ -60,21 +63,24 @@ async def generate_node(state: JDState) -> JDState:
         schema_model=JDGeneratedBody,
     )
     if llm_result is not None:
-        merged_skills = _dedup_case_insensitive([*skills, *llm_result.skills]) or ["Java", "Python"]
+        merged_skills = _dedup_case_insensitive([*req.keywords, *llm_result.skills])
         p = llm_result.persona
         weights = [max(0.0, float(p.skillWeight)), max(0.0, float(p.experienceWeight)), max(0.0, float(p.educationWeight)), max(0.0, float(p.domainWeight))]
         total_w = sum(weights)
         if total_w <= 0.0:
             sw, ew, edw, dw = 0.50, 0.25, 0.15, 0.10
         else:
-            sw = round(weights[0] / total_w, 2)
-            ew = round(weights[1] / total_w, 2)
-            edw = round(weights[2] / total_w, 2)
-            dw = round(max(0.0, 1.0 - sw - ew - edw), 2)
+            # 先分配整数百分点，再按小数部分从大到小补齐，避免显示总和为 101%。
+            exact = [w * 100 / total_w for w in weights]
+            points = [int(w) for w in exact]
+            order = sorted(range(4), key=lambda i: exact[i] - points[i], reverse=True)
+            for i in order[:100 - sum(points)]:
+                points[i] += 1
+            sw, ew, edw, dw = (v / 100 for v in points)
         core_skills = _dedup_case_insensitive(p.coreSkills) or merged_skills[:5]
-        bonus_skills = _dedup_case_insensitive(p.bonusSkills) or (merged_skills[5:8] if len(merged_skills) > 5 else ["Docker", "Nacos"])
+        bonus_skills = _dedup_case_insensitive(p.bonusSkills)
         ideal_profile = (p.idealProfile or "").strip() or (
-            f"{req.city} · {req.experienceYears} · 精通 {'/'.join(core_skills[:3])} 的工程落地型人才"
+            f"{req.city} · {req.experienceYears} · {req.title}"
         )
         normalized_persona = p.model_copy(
             update={
@@ -87,12 +93,9 @@ async def generate_node(state: JDState) -> JDState:
                 "idealProfile": ideal_profile,
             }
         )
-        fallback_jd = fallback_generate_jd(req)
         generated = llm_result.model_copy(
             update={
                 "title": (llm_result.title or "").strip() or req.title,
-                "description": (llm_result.description or "").strip() or fallback_jd.description,
-                "requirements": (llm_result.requirements or "").strip() or fallback_jd.requirements,
                 "skills": merged_skills,
                 "persona": normalized_persona,
             }
@@ -106,8 +109,10 @@ async def generate_node(state: JDState) -> JDState:
     }
 
 
-async def compliance_guard_node(state: JDState) -> JDState:
+async def compliance_guard_node(state: JDState) -> JDUpdate:
     req = state["request"]
+    if "generated" not in state:
+        raise RuntimeError("合规检查前缺少职位描述")
     generated = state["generated"]
     text = (
         f"{generated.title} {generated.description} {generated.requirements} "

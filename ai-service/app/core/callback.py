@@ -43,7 +43,7 @@ async def post_internal_callback(url: str, payload: dict[str, Any], retries: int
         "Content-Type": "application/json",
         "X-Internal-Token": settings.internal_callback_token,
     }
-    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, trust_env=False) as client:
         for attempt in range(1, retries + 1):
             try:
                 resp = await client.post(url, json=payload, headers=headers)

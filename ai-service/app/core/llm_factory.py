@@ -1,7 +1,7 @@
+import asyncio
 import json
 import logging
 import re
-import time
 from types import UnionType
 from typing import Any, Literal, TypeVar, Union, get_args, get_origin
 from pydantic import BaseModel
@@ -243,7 +243,7 @@ def _normalize_payload_for_schema(payload: dict[str, Any], schema_model: type[Ba
         # list[...]
         if origin is list:
             item_args = get_args(base_type)
-            item_type = item_args[0] if item_args else Any
+            item_type = item_args[0] if item_args else object
             if isinstance(raw_val, str):
                 items = [seg.strip(" -•·") for seg in re.split(r"[\n;；]+", raw_val) if seg.strip(" -•·")]
                 out[name] = items
@@ -372,7 +372,8 @@ async def invoke_llm_json(
     if not settings.llm_available:
         return None, "fallback"
 
-    deadline = time.monotonic() + max(5.0, float(settings.llm_timeout_seconds))
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + settings.llm_timeout_seconds
     try:
         from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -391,75 +392,55 @@ async def invoke_llm_json(
         )
         messages = [SystemMessage(content=full_system), HumanMessage(content=user_prompt)]
 
-        remaining = max(3.0, deadline - time.monotonic())
-        llm = _get_cached_chat_client(
-            settings.effective_llm_api_key,
-            settings.llm_base_url,
-            settings.llm_model,
-            remaining,
-            settings.llm_max_tokens,
-            extra_body,
-            use_json_mode,
-        )
+        async def call(body: dict[str, Any] | None, json_mode: bool):
+            # 固定客户端超时便于复用连接，所有尝试共用同一个绝对截止时间。
+            client = _get_cached_chat_client(
+                settings.effective_llm_api_key,
+                settings.llm_base_url,
+                settings.llm_model,
+                settings.llm_timeout_seconds,
+                settings.llm_max_tokens,
+                body,
+                json_mode,
+            )
+            async with asyncio.timeout_at(deadline):
+                return await client.ainvoke(messages)
+
         try:
-            response = await llm.ainvoke(messages)
+            response = await call(extra_body, use_json_mode)
         except Exception as call_exc:
             err_lower = str(call_exc).lower()
-            remaining = deadline - time.monotonic()
+            remaining = deadline - loop.time()
             # 1) 若上游接口不识别 enable_thinking 或 response_format，在剩余预算内移除扩展参数重试一次
-            param_unsupported = any(
-                k in err_lower
-                for k in (
-                    "enable_thinking",
-                    "extra_body",
-                    "response_format",
-                    "json_object",
-                    "unknown",
-                    "unrecognized",
-                    "unsupported",
-                    "not supported",
-                    "invalid parameter",
-                )
-            )
-            transient_err = any(
-                k in err_lower for k in ("429", "502", "503", "504", "connection", "reset by peer", "temporarily")
-            )
-            if remaining >= 4.0 and (param_unsupported and (extra_body or use_json_mode)):
-                llm = _get_cached_chat_client(
-                    settings.effective_llm_api_key,
-                    settings.llm_base_url,
-                    settings.llm_model,
-                    remaining,
-                    settings.llm_max_tokens,
-                    None,
-                    False,
-                )
-                response = await llm.ainvoke(messages)
-            elif remaining >= 5.0 and transient_err:
-                llm = _get_cached_chat_client(
-                    settings.effective_llm_api_key,
-                    settings.llm_base_url,
-                    settings.llm_model,
-                    remaining,
-                    settings.llm_max_tokens,
-                    extra_body,
-                    use_json_mode,
-                )
-                response = await llm.ainvoke(messages)
+            status = getattr(call_exc, "status_code", None)
+            bad_format = use_json_mode and any(k in err_lower for k in ("response_format", "json_object"))
+            bad_thinking = extra_body and any(k in err_lower for k in ("enable_thinking", "extra_body"))
+            if remaining >= 4 and status in (400, 422, None) and (bad_format or bad_thinking):
+                response = await call(None if bad_thinking else extra_body, use_json_mode and not bad_format)
+            elif remaining >= 5 and (status in (429, 502, 503, 504) or "connection" in err_lower):
+                await asyncio.sleep(0.5)
+                response = await call(extra_body, use_json_mode)
             else:
                 raise
 
-        finish_reason = (getattr(response, "response_metadata", None) or {}).get("finish_reason")
+        metadata = getattr(response, "response_metadata", None) or {}
+        metrics_store.record_model_response(metadata.get("model_name"), getattr(response, "usage_metadata", None) or {})
+        finish_reason = metadata.get("finish_reason")
+        if finish_reason in ("length", "content_filter"):
+            raise ValueError("Incomplete model response")
         content = _extract_response_text(response.content)
         if not content:
             raise ValueError(f"Empty LLM response content (finish_reason={finish_reason})")
         raw_payload = _extract_json_block(content)
         normalized_payload = _normalize_payload_for_schema(raw_payload, schema_model)
+        if not normalized_payload:
+            raise ValueError("No expected fields in model response")
         validated = schema_model.model_validate(normalized_payload)
         _last_llm_error = None
         return validated, "llm"
     except Exception as exc:
-        _last_llm_error = type(exc).__name__ + (f" (HTTP {exc.status_code})" if getattr(exc, "status_code", None) else "")
+        status_code = getattr(exc, "status_code", None)
+        _last_llm_error = type(exc).__name__ + (f" (HTTP {status_code})" if status_code else "")
         metrics_store.record_error()
         logger.warning("LLM call degraded to fallback (%s): %s", settings.llm_model, _last_llm_error)
         return None, "fallback"

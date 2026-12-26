@@ -6,6 +6,7 @@ import com.jobmeet.application.entity.JobApplication;
 import com.jobmeet.application.repository.ApplicationEventLogRepository;
 import com.jobmeet.application.repository.JobApplicationRepository;
 import com.jobmeet.common.ai.PythonAiClient;
+import com.jobmeet.common.client.HiringRecords;
 import com.jobmeet.common.exception.BizException;
 import com.jobmeet.common.idempotency.IdempotencyGuard;
 import com.jobmeet.common.kafka.KafkaTopics;
@@ -39,6 +40,7 @@ public class ApplicationController {
     private final ObjectMapper objectMapper;
     private final IdempotencyGuard idempotencyGuard = new IdempotencyGuard();
     private final PythonAiClient aiClient;
+    private final HiringRecords records;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final boolean kafkaEnabled;
     private final String internalToken;
@@ -47,6 +49,7 @@ public class ApplicationController {
             JobApplicationRepository appRepo,
             ApplicationEventLogRepository logRepo,
             ObjectMapper objectMapper,
+            HiringRecords records,
             ObjectProvider<KafkaTemplate<String, String>> kafkaTemplateProvider,
             @Value("${jobmeet.ai.service-url:http://127.0.0.1:8200}") String aiUrl,
             @Value("${jobmeet.kafka.enabled:false}") boolean kafkaEnabled,
@@ -55,8 +58,9 @@ public class ApplicationController {
         this.appRepo = appRepo;
         this.logRepo = logRepo;
         this.objectMapper = objectMapper;
+        this.records = records;
         this.kafkaTemplate = kafkaTemplateProvider.getIfAvailable();
-        this.aiClient = new PythonAiClient(aiUrl, 35000);
+        this.aiClient = new PythonAiClient(aiUrl, 40000);
         this.kafkaEnabled = kafkaEnabled;
         this.internalToken = internalToken;
     }
@@ -119,7 +123,10 @@ public class ApplicationController {
         if (ctx.isRecruiter()) {
             throw new BizException(40300, "招聘方账号不能提交求职投递");
         }
-        Long candId = req.candidateId() != null ? req.candidateId() : (ctx.userId() != null ? ctx.userId() : 2L);
+        if (ctx.userId() == null || (!ctx.isCandidate() && !ctx.isAdmin())) {
+            throw new BizException(40300, "需要有效的求职者身份");
+        }
+        Long candId = req.candidateId() != null ? req.candidateId() : ctx.userId();
         if (ctx.isCandidate() && ctx.userId() != null && !ctx.userId().equals(candId)) {
             throw new BizException(40300, "不能代其他候选人提交投递");
         }
@@ -131,7 +138,7 @@ public class ApplicationController {
         Optional<JobApplication> existingByKey = appRepo.findByIdempotencyKey(idemKey);
         if (existingByKey.isPresent()) {
             JobApplication found = existingByKey.get();
-            if (!ctx.isAdmin() && !candId.equals(found.getCandidateId())) {
+            if (!candId.equals(found.getCandidateId()) || !req.jobId().equals(found.getJobId())) {
                 throw new BizException(40902, "幂等键冲突，请刷新页面后重试");
             }
             return Result.ok("幂等命中：已返回既有投递记录", found);
@@ -139,7 +146,7 @@ public class ApplicationController {
         if (appRepo.findByCandidateIdAndJobId(candId, req.jobId()).isPresent()) {
             throw new BizException(40902, "您已投递过该职位，请勿重复投递");
         }
-        String lockToken = idempotencyGuard.tryAcquireToken(idemKey, Duration.ofSeconds(40));
+        String lockToken = idempotencyGuard.tryAcquireToken(idemKey, Duration.ofSeconds(45));
         if (lockToken == null) {
             throw new BizException(40902, "投递请求处理中，请勿重复提交");
         }
@@ -149,7 +156,7 @@ public class ApplicationController {
             Optional<JobApplication> doubleCheck = appRepo.findByIdempotencyKey(idemKey);
             if (doubleCheck.isPresent()) {
                 JobApplication found = doubleCheck.get();
-                if (!ctx.isAdmin() && !candId.equals(found.getCandidateId())) {
+                if (!candId.equals(found.getCandidateId()) || !req.jobId().equals(found.getJobId())) {
                     throw new BizException(40902, "幂等键冲突，请刷新页面后重试");
                 }
                 return Result.ok("幂等命中：已返回既有投递记录", found);
@@ -158,26 +165,44 @@ public class ApplicationController {
                 throw new BizException(40902, "您已投递过该职位，请勿重复投递");
             }
 
+            // 在幂等检查之后再核对数据，历史成功投递即使职位已下架也可以重放。
+            var job = records.job(ctx, req.jobId());
+            if (!"OPEN".equals(job.path("status").asText())) {
+                throw new BizException(40901, "职位已下线，请刷新后选择其他职位");
+            }
+            if ((req.companyId() != null && req.companyId() != job.path("companyId").asLong())
+                    || (req.recruiterId() != null && req.recruiterId() != job.path("recruiterId").asLong())) {
+                throw new BizException(40300, "职位与招聘方信息不一致");
+            }
+            var resume = records.resume(ctx, req.resumeId());
+            if (candId != resume.path("userId").asLong()) throw new BizException(40300, "只能使用自己的简历投递");
+            var skillType = objectMapper.getTypeFactory().constructCollectionType(List.class, String.class);
             JobApplication app = new JobApplication();
             app.setJobId(req.jobId());
-            app.setJobTitle(req.jobTitle().trim());
-            app.setCompanyId(req.companyId() != null ? req.companyId() : 1L);
-            app.setRecruiterId(req.recruiterId() != null ? req.recruiterId() : 1L);
+            app.setJobTitle(job.path("title").asText());
+            app.setCompanyId(job.path("companyId").asLong());
+            app.setRecruiterId(job.path("recruiterId").asLong());
             app.setCandidateId(candId);
-            String effectiveCandName = (req.candidateName() != null && !req.candidateName().isBlank())
-                    ? req.candidateName().trim()
-                    : (ctx.username() != null && !ctx.username().isBlank() ? ctx.username() : "林知远");
-            app.setCandidateName(effectiveCandName);
+            app.setCandidateName(resume.path("fullName").asText());
             app.setResumeId(req.resumeId());
             app.setStatus(ApplicationStatus.SUBMITTED.name());
             app.setIdempotencyKey(idemKey);
             app.setCreatedAt(LocalDateTime.now());
             app.setUpdatedAt(LocalDateTime.now());
+            var verified = new SubmitApplicationRequest(app.getJobId(), app.getJobTitle(), app.getCompanyId(),
+                    app.getRecruiterId(), candId, app.getCandidateName(), app.getResumeId(), idemKey,
+                    objectMapper.readValue(job.path("skillsJson").asText("[]"), skillType),
+                    objectMapper.readValue(resume.path("skillsJson").asText("[]"), skillType),
+                    resume.path("rawText").asText(resume.path("summary").asText("")),
+                    resume.path("experienceYears").asInt(), job.path("city").asText(),
+                    job.path("experienceYears").asText(), job.path("education").asText(),
+                    job.path("description").asText() + "\n" + job.path("requirements").asText(),
+                    resume.path("city").asText(), resume.path("education").asText());
             JobApplication saved = appRepo.save(app);
             recordEvent(saved.getId(), "submit-" + saved.getId(), null, "SUBMITTED", app.getCandidateName(), "候选人提交投递");
 
             // 触发 Python AI 人岗匹配（不在 DB 事务内阻塞长 HTTP 请求）
-            triggerAiMatching(saved, req);
+            triggerAiMatching(saved, verified);
             return Result.ok("投递成功，AI 智能匹配已完成或已入队", appRepo.findById(saved.getId()).orElse(saved));
         } finally {
             idempotencyGuard.release(idemKey, lockToken);
@@ -210,23 +235,34 @@ public class ApplicationController {
     @GetMapping("/api/applications/candidate/{candidateId}")
     public Result<List<JobApplication>> listByCandidate(@PathVariable Long candidateId, HttpServletRequest request) {
         UserContext ctx = UserContext.fromRequest(request);
-        if (ctx.isCandidate() && ctx.userId() != null && !ctx.userId().equals(candidateId)) {
+        if (!ctx.isAdmin() && !(ctx.isCandidate() && candidateId.equals(ctx.userId()))) {
             throw new BizException(40300, "无权查看他人投递记录");
         }
         return Result.ok(appRepo.findByCandidateIdOrderByCreatedAtDesc(candidateId));
     }
 
-    @GetMapping("/api/applications/{id}/logs")
-    public Result<List<ApplicationEventLog>> logs(@PathVariable Long id, HttpServletRequest request) {
+    @GetMapping("/api/applications/resumes/{resumeId}/access")
+    public Result<Boolean> resumeAccess(@PathVariable Long resumeId, HttpServletRequest request) {
+        var ctx = UserContext.fromRequest(request);
+        if (!ctx.isRecruiter() || ctx.companyId() == null) throw new BizException(40300, "未绑定企业");
+        return Result.ok(appRepo.existsByCompanyIdAndResumeId(ctx.companyId(), resumeId));
+    }
+
+    @GetMapping("/api/applications/{id}")
+    public Result<JobApplication> detail(@PathVariable Long id, HttpServletRequest request) {
         UserContext ctx = UserContext.fromRequest(request);
         JobApplication app = appRepo.findById(id)
                 .orElseThrow(() -> new BizException(40400, "投递记录不存在: " + id));
-        if (ctx.isCandidate() && (ctx.userId() == null || !ctx.userId().equals(app.getCandidateId()))) {
-            throw new BizException(40300, "无权查看他人投递日志");
+        if (!ctx.isAdmin() && !(ctx.isCandidate() && app.getCandidateId().equals(ctx.userId()))
+                && !(ctx.isRecruiter() && app.getCompanyId().equals(ctx.companyId()))) {
+            throw new BizException(40300, "无权查看该投递");
         }
-        if (ctx.isRecruiter() && (ctx.companyId() == null || !ctx.companyId().equals(app.getCompanyId()))) {
-            throw new BizException(40300, "无权查看其他企业的投递日志");
-        }
+        return Result.ok(app);
+    }
+
+    @GetMapping("/api/applications/{id}/logs")
+    public Result<List<ApplicationEventLog>> logs(@PathVariable Long id, HttpServletRequest request) {
+        detail(id, request);
         return Result.ok(logRepo.findByApplicationIdOrderByCreatedAtAsc(id));
     }
 
@@ -237,7 +273,7 @@ public class ApplicationController {
             @Valid @RequestBody TransitionRequest req,
             HttpServletRequest request
     ) {
-        JobApplication app = appRepo.findById(id)
+        JobApplication app = appRepo.lockById(id)
                 .orElseThrow(() -> new BizException(40400, "投递记录不存在: " + id));
         ApplicationStatus current = ApplicationStatus.valueOf(app.getStatus());
         ApplicationStatus target;
@@ -267,6 +303,18 @@ public class ApplicationController {
 
         // 状态机强约束校验
         ApplicationStatus.assertTransition(current, target);
+        if (target == ApplicationStatus.EVALUATED || target == ApplicationStatus.OFFER_SENT
+                || target == ApplicationStatus.HIRED || (ctx.isCandidate() && target == ApplicationStatus.REJECTED)) {
+            var progress = records.progress(ctx, id);
+            boolean matches = switch (target) {
+                case EVALUATED -> progress.path("completed").asBoolean();
+                case OFFER_SENT -> "SENT".equals(progress.path("offer").asText());
+                case HIRED -> "ACCEPTED".equals(progress.path("offer").asText());
+                case REJECTED -> "DECLINED".equals(progress.path("offer").asText());
+                default -> false;
+            };
+            if (!matches) throw new BizException(40901, "面试或 Offer 进度与目标状态不符，请刷新后重试");
+        }
 
         String operator = ctx.username() != null ? ctx.username() : "system";
         String safeRemark = truncate(req.remark(), 500);
@@ -297,7 +345,7 @@ public class ApplicationController {
         if (req.matchScore() < 0.0 || req.matchScore() > 100.0) {
             throw new BizException(40001, "匹配分超出有效范围 [0, 100]");
         }
-        JobApplication app = appRepo.findById(id)
+        JobApplication app = appRepo.lockById(id)
                 .orElseThrow(() -> new BizException(40400, "投递记录不存在: " + id));
 
         // 幂等去重：相同 eventId 重复投递直接返回成功
@@ -338,14 +386,15 @@ public class ApplicationController {
 
         if (kafkaEnabled && kafkaTemplate != null) {
             try {
-                kafkaTemplate.send(KafkaTopics.APPLICATION_SUBMITTED, String.valueOf(app.getId()),
-                        objectMapper.writeValueAsString(matchPayload)).get(3, TimeUnit.SECONDS);
+                // 消费者可能在生产者返回前完成回调。先落库，避免将 SCREENED 覆盖为 MATCHING。
                 String prev = app.getStatus();
                 app.setStatus(ApplicationStatus.MATCHING.name());
                 app.setUpdatedAt(LocalDateTime.now());
                 appRepo.save(app);
                 recordEvent(app.getId(), "kafka-match-" + app.getId(), prev, "MATCHING", "kafka-dispatcher",
-                        "已入队异步 AI 人岗匹配");
+                        "开始异步 AI 人岗匹配");
+                kafkaTemplate.send(KafkaTopics.APPLICATION_SUBMITTED, String.valueOf(app.getId()),
+                        objectMapper.writeValueAsString(matchPayload)).get(3, TimeUnit.SECONDS);
                 return;
             } catch (Exception ex) {
                 log.warn("Kafka enqueue failed for appId={}, degrading to sync HTTP match: {}", app.getId(), ex.getMessage());
@@ -353,10 +402,11 @@ public class ApplicationController {
         }
 
         Optional<Map<String, Object>> resp = aiClient.post("/api/v1/match/evaluate", matchPayload);
-        if (resp.isPresent() && resp.get().get("data") instanceof Map<?, ?> data) {
+        if (resp.isPresent() && resp.get().get("data") instanceof Map<?, ?> data
+                && data.get("overallScore") instanceof Number n && n.doubleValue() >= 0 && n.doubleValue() <= 100) {
             try {
                 String prevStatus = app.getStatus();
-                double score = data.get("overallScore") instanceof Number n ? n.doubleValue() : 78.0;
+                double score = n.doubleValue();
                 Object rawEngine = resp.get().get("engine");
                 String engine = truncate(rawEngine != null && !String.valueOf(rawEngine).isBlank() ? String.valueOf(rawEngine) : "fallback", 32);
                 app.setMatchScore(score);

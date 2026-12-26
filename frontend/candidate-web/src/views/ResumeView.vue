@@ -22,8 +22,8 @@ const effectiveEducationOptions = computed(() => {
 const saving = ref(false)
 const diagnosing = ref(false)
 const uploading = ref(false)
+const busy = computed(() => saving.value || diagnosing.value || uploading.value)
 const isCreatingNew = ref(false)
-const pendingUploadDiagnosis = ref<ResumeDiagnosis | null>(null)
 const skillInput = ref('')
 const diagnosis = ref<ResumeDiagnosis | null>(null)
 
@@ -40,7 +40,10 @@ const form = reactive({
   rawText: ''
 })
 
+watch(form, () => { diagnosis.value = null }, { flush: 'sync' })
+
 function loadFromResume(r: CandidateResume | null) {
+  skillInput.value = ''
   if (!r) {
     form.id = null
     form.fullName = store.user.value?.realName || store.user.value?.username || ''
@@ -73,23 +76,18 @@ watch(
   (r) => {
     if (isCreatingNew.value) return
     loadFromResume(r)
-    if (pendingUploadDiagnosis.value && !diagnosis.value) {
-      diagnosis.value = pendingUploadDiagnosis.value
-    }
   },
   { immediate: true }
 )
 
 function startNewResume() {
   isCreatingNew.value = true
-  pendingUploadDiagnosis.value = null
   loadFromResume(null)
   store.showToast('已新建空白简历草稿，填写后点击保存即可', 'info')
 }
 
 function selectResume(id: number) {
   isCreatingNew.value = false
-  pendingUploadDiagnosis.value = null
   store.selectedResumeId.value = id
   const target = store.resumes.value.find((r) => r.id === id) || null
   loadFromResume(target)
@@ -122,17 +120,17 @@ async function handleSave(): Promise<CandidateResume | null> {
     store.showToast('请完整填写姓名、目标岗位与所在城市', 'warning')
     return null
   }
-  if (form.experienceYears < 0 || form.experienceYears > 60) {
+  if (!Number.isInteger(form.experienceYears) || form.experienceYears < 0 || form.experienceYears > 60) {
     store.showToast('工作年限应在 0 到 60 年之间', 'warning')
     return null
   }
-  if (form.expectedSalaryMin <= 0 || form.expectedSalaryMax < form.expectedSalaryMin) {
+  if (!Number.isInteger(form.expectedSalaryMin) || !Number.isInteger(form.expectedSalaryMax)
+      || form.expectedSalaryMin <= 0 || form.expectedSalaryMax < form.expectedSalaryMin) {
     store.showToast('期望薪资区间无效：上限必须大于等于下限', 'warning')
     return null
   }
   saving.value = true
   try {
-    const keepDiag = pendingUploadDiagnosis.value || diagnosis.value
     const saved = await store.saveResume({
       id: form.id,
       fullName: form.fullName,
@@ -148,9 +146,7 @@ async function handleSave(): Promise<CandidateResume | null> {
     isCreatingNew.value = false
     if (saved) {
       form.id = saved.id
-      if (keepDiag && !store.parseDiagnosis(saved)) {
-        diagnosis.value = keepDiag
-      }
+      diagnosis.value = store.parseDiagnosis(saved)
     }
     return saved
   } catch (e: any) {
@@ -169,13 +165,12 @@ async function handleDiagnose() {
   diagnosing.value = true
   try {
     const saved = await handleSave()
-    const targetId = saved?.id || form.id
-    if (!targetId) return
-    const diag = await store.diagnoseResume(targetId)
-    if (diag) {
+    if (!saved) return
+    const { diagnosis: diag, engine } = await store.diagnoseResume(saved.id)
+    if (form.id === saved.id) {
       diagnosis.value = diag
-      pendingUploadDiagnosis.value = null
-      store.showToast(`AI 简历诊断完成，综合评分 ${diag.score} 分`, 'success')
+      store.showToast(`${engine === 'llm' ? '大模型' : '规则'}诊断完成，综合评分 ${diag.score} 分`,
+        engine === 'llm' ? 'success' : 'warning')
     }
   } catch (e: any) {
     store.showToast(`AI 简历诊断失败：${e.message}`, 'error')
@@ -205,24 +200,21 @@ async function handleFileUpload(e: Event) {
     fd.append('targetRole', form.targetRole.trim() || 'AI应用与智能体开发工程师')
     const res = await unwrap<any>(http.post('/ai/resume/parse-file', fd))
     const parsed = res.data || res
-    if (parsed.fullName) form.fullName = parsed.fullName
-    if (parsed.city) form.city = parsed.city
+    if (parsed.fullName && parsed.fullName !== '求职者') form.fullName = parsed.fullName
+    form.city = parsed.city || ''
     if (typeof parsed.experienceYears === 'number') form.experienceYears = parsed.experienceYears
-    if (parsed.education) form.education = parsed.education
-    if (Array.isArray(parsed.skills) && parsed.skills.length) {
-      form.skills = parsed.skills.slice(0, 20)
-    }
+    form.education = parsed.education || '其他'
+    form.skills = Array.isArray(parsed.skills) ? parsed.skills.slice(0, 20) : []
     if (parsed.rawText) form.rawText = parsed.rawText
     else if (parsed.summary) form.rawText = parsed.summary
     if (parsed.diagnosis) {
       diagnosis.value = parsed.diagnosis
-      pendingUploadDiagnosis.value = parsed.diagnosis
     }
     store.showToast(
       res.engine === 'llm'
         ? `AI 大模型已解析「${file.name}」，确认信息后请点击保存`
         : `已解析「${file.name}」（规则兜底），确认信息后请点击保存`,
-      'success'
+      res.engine === 'llm' ? 'success' : 'warning'
     )
   } catch (e: any) {
     store.showToast(`简历文件解析失败：${e.message}`, 'error')
@@ -245,18 +237,18 @@ async function handleFileUpload(e: Event) {
         </p>
       </div>
       <div class="page-actions">
-        <label class="btn" :class="{ disabled: uploading }">
+        <label class="btn" :class="{ disabled: busy }">
           <Icon name="upload" :size="15" />
           <span>{{ uploading ? '解析文件中...' : '上传简历解析' }}</span>
           <input
             type="file"
             accept=".pdf,.docx,.txt,.md"
             style="display: none;"
-            :disabled="uploading"
+            :disabled="busy"
             @change="handleFileUpload"
           />
         </label>
-        <button v-if="store.loggedIn.value" type="button" class="btn" @click="startNewResume">
+        <button v-if="store.loggedIn.value" type="button" class="btn" :disabled="busy" @click="startNewResume">
           <Icon name="plus" :size="15" />
           <span>新建简历</span>
         </button>
@@ -281,6 +273,7 @@ async function handleFileUpload(e: Event) {
           :key="r.id"
           type="button"
           class="resume-pill"
+          :disabled="busy"
           :class="{ active: form.id === r.id }"
           @click="selectResume(r.id)"
         >
@@ -291,7 +284,7 @@ async function handleFileUpload(e: Event) {
 
       <div class="resume-grid">
         <!-- Left: Form Card -->
-        <div class="card card-padded">
+        <fieldset class="card card-padded" style="min-width: 0; margin: 0" :disabled="busy">
           <div class="form-grid-2">
             <div class="form-group">
               <label class="form-label">姓名 <span class="form-required">*</span></label>
@@ -369,7 +362,7 @@ async function handleFileUpload(e: Event) {
               <span>{{ diagnosing ? 'AI 诊断分析中...' : '保存并运行 AI 诊断' }}</span>
             </button>
           </div>
-        </div>
+        </fieldset>
 
         <!-- Right: Diagnosis Result Card -->
         <div class="card card-padded diagnosis-card">

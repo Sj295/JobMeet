@@ -226,7 +226,7 @@ function openEditDrawer(fair: JobFairDisplayItem) {
   fairForm.address = fair.address || ''
   fairForm.startTime = toInputDateTime(fair.startTime) || defaultDateTimeOffset(3, 9, 30)
   fairForm.endTime = toInputDateTime(fair.endTime) || defaultDateTimeOffset(5, 18, 0)
-  fairForm.registrationDeadline = toInputDateTime(fair.registrationDeadline) || defaultDateTimeOffset(2, 23, 59)
+  fairForm.registrationDeadline = toInputDateTime(fair.registrationDeadline)
   fairForm.companyLimit = fair.companyLimit
   fairForm.candidateLimit = fair.candidateLimit
   fairForm.needAudit = fair.needAudit
@@ -315,8 +315,16 @@ async function handlePublish() {
     store.showToast('线下或混合招聘会请填写举办城市', 'warning')
     return
   }
-  if (fairForm.startTime && fairForm.endTime && fairForm.endTime < fairForm.startTime) {
-    store.showToast('活动结束时间不能早于开始时间', 'warning')
+  if (!fairForm.startTime || !fairForm.endTime || fairForm.endTime <= fairForm.startTime) {
+    store.showToast('请填写活动时间，结束时间须晚于开始时间', 'warning')
+    return
+  }
+  if (fairForm.registrationDeadline && fairForm.registrationDeadline > fairForm.endTime) {
+    store.showToast('报名截止时间不能晚于活动结束时间', 'warning')
+    return
+  }
+  if (![fairForm.companyLimit, fairForm.candidateLimit].every(n => Number.isInteger(n) && n > 0)) {
+    store.showToast('报名名额需要填写正整数', 'warning')
     return
   }
   submitting.value = true
@@ -378,9 +386,28 @@ async function openDetailDrawer(fair: JobFairDisplayItem, tab: 'info' | 'registr
   detailFair.value = fair
   detailDrawerOpen.value = true
   if (!fair.isDraft) {
-    await store.loadJobFairRegistrations(fair.id)
+    if (!await store.loadJobFairRegistrations(fair.id)) {
+      detailDrawerOpen.value = false
+      return
+    }
+    if (detailFair.value?.id !== fair.id) return
     const updated = store.jobfairs.value.find((f) => f.id === fair.id)
     if (updated) detailFair.value = updated
+  }
+}
+
+const reviewingId = ref<number | null>(null)
+async function reviewRegistration(id: number, status: 'APPROVED' | 'REJECTED') {
+  const fair = detailFair.value
+  if (!fair || reviewingId.value !== null) return
+  reviewingId.value = id
+  try {
+    await store.reviewRegistration(fair.id, id, status)
+    if (detailFair.value?.id === fair.id) detailFair.value = store.jobfairs.value.find(f => f.id === fair.id) || fair
+  } catch (e: any) {
+    store.showToast(e.message, 'error')
+  } finally {
+    reviewingId.value = null
   }
 }
 
@@ -405,19 +432,20 @@ function handleExportList() {
 
 async function handleExportRegistrations(fair: JobFairDisplayItem) {
   if (!fair.isDraft && fair.id > 0) {
-    await store.loadJobFairRegistrations(fair.id)
+    if (!await store.loadJobFairRegistrations(fair.id)) return
   }
   const latest = store.jobfairs.value.find((f) => !f.isDraft && f.id === fair.id) || fair
   const rows = latest.registrations.map((r) => [
     r.id,
     r.participantType === 'COMPANY' ? '参会企业' : '报名人才',
     r.participantName,
+    r.reviewStatus === 'PENDING' ? '待审核' : r.reviewStatus === 'REJECTED' ? '已驳回' : '已通过',
     r.boothNo || '-',
     formatDateTime(r.createdAt)
   ])
   exportCsv(
     `${latest.title}_报名名单.csv`,
-    ['报名编号', '参与类型', '名称', '展位号', '报名时间'],
+    ['报名编号', '参与类型', '名称', '状态', '展位号', '报名时间'],
     rows
   )
   store.showToast(`已导出 ${rows.length} 条报名记录`, 'success')
@@ -881,7 +909,7 @@ onBeforeUnmount(() => document.removeEventListener('click', closeMoreOnOutsideCl
           </div>
           <div>
             <label class="form-label" for="fair-cand-limit">求职者报名人数限制</label>
-            <input id="fair-cand-limit" v-model.number="fairForm.candidateLimit" class="input" type="number" min="10" max="100000" />
+            <input id="fair-cand-limit" v-model.number="fairForm.candidateLimit" class="input" type="number" min="1" max="100000" />
             <div class="form-hint">用于控制单场活动容量与分流</div>
           </div>
         </div>
@@ -1024,6 +1052,7 @@ onBeforeUnmount(() => document.removeEventListener('click', closeMoreOnOutsideCl
               <tr>
                 <th>类型</th>
                 <th>名称</th>
+                <th>审核状态</th>
                 <th>展位号</th>
                 <th>报名时间</th>
               </tr>
@@ -1036,6 +1065,13 @@ onBeforeUnmount(() => document.removeEventListener('click', closeMoreOnOutsideCl
                   </span>
                 </td>
                 <td>{{ reg.participantName }}</td>
+                <td>
+                  <div v-if="reg.reviewStatus === 'PENDING' && detailFair.status !== 'ENDED'" class="flex-center">
+                    <button type="button" class="link-btn" :disabled="reviewingId !== null" @click="reviewRegistration(reg.id, 'APPROVED')">通过</button>
+                    <button type="button" class="link-btn danger" :disabled="reviewingId !== null" @click="reviewRegistration(reg.id, 'REJECTED')">驳回</button>
+                  </div>
+                  <span v-else>{{ reg.reviewStatus === 'REJECTED' ? '已驳回' : reg.reviewStatus === 'PENDING' ? '未审核' : '已通过' }}</span>
+                </td>
                 <td class="td-mono">{{ reg.boothNo || '-' }}</td>
                 <td class="text-xs text-muted">{{ formatDateTime(reg.createdAt, true) }}</td>
               </tr>

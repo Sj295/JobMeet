@@ -1,6 +1,7 @@
 package com.jobmeet.interview;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobmeet.common.client.HiringRecords;
 import com.jobmeet.common.exception.BizException;
 import com.jobmeet.common.model.Result;
 import com.jobmeet.interview.controller.InterviewAndOfferController;
@@ -21,11 +22,37 @@ import static org.mockito.Mockito.*;
 class InterviewAndOfferControllerTest {
 
     @Test
+    void shouldKeepTheLastRoundOpenWhenEvaluationIsUnavailable() {
+        var repo = mock(InterviewSessionRepository.class);
+        var controller = new InterviewAndOfferController(repo, mock(JobOfferRepository.class),
+                new ObjectMapper(), mock(HiringRecords.class), "http://127.0.0.1:19999", "test", "http://127.0.0.1:8106");
+        var session = new InterviewSession();
+        session.setId(1L);
+        session.setCandidateId(2L);
+        session.setStatus("IN_PROGRESS");
+        session.setMaxRounds(3);
+        session.setCurrentRound(3);
+        session.setCurrentStage("PROJECT_DEEP_DIVE");
+        session.setMessagesJson("[]");
+        when(repo.findById(1L)).thenReturn(Optional.of(session));
+        var request = new MockHttpServletRequest();
+        request.addHeader("X-User-Role", "CANDIDATE");
+        request.addHeader("X-User-Id", "2");
+        var answer = new InterviewAndOfferController.CandidateAnswerRequest("测试", List.of(), "");
+        var error = assertThrows(BizException.class, () -> controller.interviewTurn(1L, answer, request));
+        assertEquals(50301, error.getCode());
+        assertEquals("IN_PROGRESS", session.getStatus());
+        assertNull(session.getRecommendation());
+        assertNull(session.getOverallScore());
+        verify(repo, never()).save(any());
+    }
+
+    @Test
     void shouldEnforceRbacOnInterviewsAndOffers() {
         InterviewSessionRepository interviewRepo = mock(InterviewSessionRepository.class);
         JobOfferRepository offerRepo = mock(JobOfferRepository.class);
         InterviewAndOfferController controller = new InterviewAndOfferController(
-                interviewRepo, offerRepo, new ObjectMapper(),
+                interviewRepo, offerRepo, new ObjectMapper(), mock(HiringRecords.class),
                 "http://127.0.0.1:19999", "callback-test-only", "http://127.0.0.1:8106"
         );
 

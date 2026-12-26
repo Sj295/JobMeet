@@ -168,6 +168,7 @@ export interface ApplicationEventLog {
 }
 
 export interface InterviewMessage {
+  isFollowUp?: boolean
   role: 'interviewer' | 'candidate' | string
   stage: string
   content: string
@@ -229,6 +230,12 @@ export interface JobOffer {
 }
 
 export interface JobFair {
+  address?: string | null
+  registrationDeadline?: string | null
+  registrationClosed?: boolean
+  companyLimit?: number | null
+  candidateLimit?: number | null
+  needAudit?: boolean
   id: number
   title: string
   theme: string
@@ -242,6 +249,7 @@ export interface JobFair {
 }
 
 export interface JobFairRegistration {
+  reviewStatus?: 'PENDING' | 'APPROVED' | 'REJECTED'
   id: number
   fairId: number
   participantType: string

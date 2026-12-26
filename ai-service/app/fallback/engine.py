@@ -184,7 +184,7 @@ def fallback_parse_resume(req: ResumeParseRequest) -> ParsedResumeData:
         r"(?<!\d)(\d{1,2})\s*年(?!(?:月|届|校招|春招|秋招|毕业|入学|\s*[-~到至]))",
         text,
     )
-    edu = "本科"
+    edu = ""
     for candidate_edu in ["博士", "硕士", "研究生", "本科", "大专"]:
         if candidate_edu in text:
             edu = candidate_edu
@@ -204,10 +204,10 @@ def fallback_parse_resume(req: ResumeParseRequest) -> ParsedResumeData:
             if name_m and name_m.group(1) not in generic_headers:
                 full_name = name_m.group(1)
                 break
-    city = matched["CITY"][0] if matched["CITY"] else "北京"
-    parsed_years = int(exp_m.group(1)) if exp_m else 2
-    exp_years = parsed_years if 0 <= parsed_years <= 40 else 2
-    skills = matched["SKILL"] or ["Java", "Python"]
+    city = matched["CITY"][0] if matched["CITY"] else ""
+    parsed_years = int(exp_m.group(1)) if exp_m else 0
+    exp_years = parsed_years if 0 <= parsed_years <= 60 else 0
+    skills = [skill for skill in matched["SKILL"] if skill.lower() in text.lower()]
 
     has_numbers = bool(re.search(r"\d+%|\d+倍|\d+万|\d+ms|P99|QPS", text, re.IGNORECASE))
     score = 62
@@ -459,8 +459,8 @@ def fallback_interview_turn(req: InterviewTurnRequest) -> InterviewTurnData:
     last_was_followup = bool(last_interviewer and "追问" in last_interviewer.content)
     if need_followup and not last_was_followup and req.currentRound < req.maxRounds:
         followup_q = (
-            f"【追问】关于你刚才提到的内容，能否进一步具体说明：你在该场景下采用了怎样的边界校验、"
-            f"异常降级或指标量化来验证方案在生产环境稳定落地？"
+            "【追问】关于你刚才提到的内容，能否进一步具体说明：你在该场景下采用了怎样的边界校验、"
+            "异常降级或指标量化来验证方案在生产环境稳定落地？"
         )
         return InterviewTurnData(
             nextStage=req.currentStage,

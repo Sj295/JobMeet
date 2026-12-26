@@ -17,7 +17,7 @@ CITY_PLACEHOLDERS = {"不限", "全国", "任意", "无", "全部", "null", "non
 
 class _IntentLLMOutput(BaseModel):
     intentType: Literal["JOB_SEARCH", "SALARY_INQUIRY", "COMPANY_INQUIRY", "CAREER_ADVICE"] = "JOB_SEARCH"
-    normalizedQuery: str = ""
+    normalizedQuery: str = Field(min_length=1)
     city: str | None = None
     roles: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
@@ -26,12 +26,15 @@ class _IntentLLMOutput(BaseModel):
     experienceYears: str | None = None
 
 
-class IntentState(TypedDict, total=False):
-    request: IntentSearchRequest
+class IntentUpdate(TypedDict, total=False):
     dict_hits: dict[str, list[str]]
     parsed: ParsedIntent
     engine: str
     trace_nodes: list[str]
+
+
+class IntentState(IntentUpdate):
+    request: IntentSearchRequest
 
 
 def _dedup_ci(items: list[str]) -> list[str]:
@@ -48,7 +51,7 @@ def _dedup_ci(items: list[str]) -> list[str]:
     return out
 
 
-async def redis_dict_node(state: IntentState) -> IntentState:
+async def redis_dict_node(state: IntentState) -> IntentUpdate:
     hits = dict_service.match_terms(state["request"].query)
     return {
         "dict_hits": hits,
@@ -56,7 +59,7 @@ async def redis_dict_node(state: IntentState) -> IntentState:
     }
 
 
-async def intent_classify_node(state: IntentState) -> IntentState:
+async def intent_classify_node(state: IntentState) -> IntentUpdate:
     req = state["request"]
     hits = state.get("dict_hits", {})
     prompt = (
@@ -122,7 +125,9 @@ async def intent_classify_node(state: IntentState) -> IntentState:
     }
 
 
-async def vectorize_node(state: IntentState) -> IntentState:
+async def vectorize_node(state: IntentState) -> IntentUpdate:
+    if "parsed" not in state:
+        raise RuntimeError("向量化前缺少搜索意图")
     parsed = state["parsed"]
     vec, vec_engine = await embed_text(f"{state['request'].query} {parsed.normalizedQuery}")
     # 基于归一化字段重建 esFilterHint，避免保留未归一化或过期字段

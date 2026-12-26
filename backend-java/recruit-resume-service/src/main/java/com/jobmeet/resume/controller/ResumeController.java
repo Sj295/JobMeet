@@ -2,6 +2,7 @@ package com.jobmeet.resume.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobmeet.common.ai.PythonAiClient;
+import com.jobmeet.common.client.HiringRecords;
 import com.jobmeet.common.exception.BizException;
 import com.jobmeet.common.model.Result;
 import com.jobmeet.common.security.UserContext;
@@ -10,12 +11,14 @@ import com.jobmeet.resume.repository.CandidateResumeRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 @RestController
@@ -25,14 +28,17 @@ public class ResumeController {
     private final CandidateResumeRepository resumeRepository;
     private final ObjectMapper objectMapper;
     private final PythonAiClient aiClient;
+    private final HiringRecords records;
 
     public ResumeController(
             CandidateResumeRepository resumeRepository,
             ObjectMapper objectMapper,
+            HiringRecords records,
             @Value("${jobmeet.ai.service-url:http://127.0.0.1:8200}") String aiUrl
     ) {
         this.resumeRepository = resumeRepository;
         this.objectMapper = objectMapper;
+        this.records = records;
         this.aiClient = new PythonAiClient(aiUrl, 35000);
     }
 
@@ -53,7 +59,7 @@ public class ResumeController {
     @GetMapping
     public Result<List<CandidateResume>> list(@RequestParam(required = false) Long userId, HttpServletRequest request) {
         UserContext ctx = UserContext.fromRequest(request);
-        if (ctx.isCandidate() && ctx.userId() != null && userId != null && !ctx.userId().equals(userId)) {
+        if (!ctx.isAdmin() && (!ctx.isCandidate() || ctx.userId() == null || (userId != null && !ctx.userId().equals(userId)))) {
             throw new BizException(40300, "无权查看他人简历列表");
         }
         Long targetUid = userId != null ? userId : (ctx.userId() != null ? ctx.userId() : 2L);
@@ -65,7 +71,9 @@ public class ResumeController {
         UserContext ctx = UserContext.fromRequest(request);
         CandidateResume resume = resumeRepository.findById(id)
                 .orElseThrow(() -> new BizException(40400, "简历不存在: " + id));
-        if (ctx.isCandidate() && ctx.userId() != null && !ctx.userId().equals(resume.getUserId())) {
+        boolean owner = ctx.isCandidate() && resume.getUserId().equals(ctx.userId());
+        if (!ctx.isAdmin() && !owner && !(ctx.isRecruiter() && ctx.companyId() != null
+                && records.submittedToCompany(ctx, id))) {
             throw new BizException(40300, "无权访问他人简历");
         }
         return Result.ok(resume);
@@ -74,7 +82,10 @@ public class ResumeController {
     @PostMapping
     public Result<CandidateResume> save(@Valid @RequestBody SaveResumeRequest req, HttpServletRequest request) throws Exception {
         UserContext ctx = UserContext.fromRequest(request);
-        Long ownerId = ctx.userId() != null ? ctx.userId() : 2L;
+        if (!ctx.isCandidate() || ctx.userId() == null) {
+            throw new BizException(40300, "仅求职者可维护自己的简历");
+        }
+        Long ownerId = ctx.userId();
         int expYears = req.experienceYears() != null ? req.experienceYears() : 0;
         int salaryMin = req.expectedSalaryMin() != null ? req.expectedSalaryMin() : 15;
         int salaryMax = req.expectedSalaryMax() != null ? req.expectedSalaryMax() : 25;
@@ -87,31 +98,37 @@ public class ResumeController {
 
         CandidateResume entity;
         if (req.id() != null) {
-            Optional<CandidateResume> existingOpt = resumeRepository.findById(req.id());
-            if (existingOpt.isPresent()) {
-                entity = existingOpt.get();
-                if (ctx.userId() != null && !ctx.isAdmin() && !ctx.userId().equals(entity.getUserId())) {
-                    throw new BizException(40300, "无权修改他人简历");
-                }
-            } else {
-                entity = new CandidateResume();
-                entity.setUserId(ownerId);
-            }
+            entity = resumeRepository.findById(req.id())
+                    .orElseThrow(() -> new BizException(40400, "简历不存在"));
+            if (!ownerId.equals(entity.getUserId())) throw new BizException(40300, "无权修改他人简历");
         } else {
             entity = new CandidateResume();
             entity.setUserId(ownerId);
         }
 
+        String role = truncate(req.targetRole().trim(), 128);
+        String rawText = (req.rawText() != null && !req.rawText().isBlank()) ? req.rawText() : req.summary();
+        List<String> skills = req.skills() != null ? req.skills() : List.of();
+        if (!Objects.equals(entity.getRawText(), rawText) || !Objects.equals(entity.getTargetRole(), role)
+                || !Objects.equals(entity.getFullName(), req.fullName().trim())
+                || !Objects.equals(entity.getExperienceYears(), expYears)
+                || !Objects.equals(entity.getEducation(), req.education().trim())
+                || !Objects.equals(entity.getCity(), req.city().trim())
+                || !Objects.equals(objectMapper.readTree(Objects.toString(entity.getSkillsJson(), "[]")),
+                                  objectMapper.valueToTree(skills))) {
+            entity.setAiDiagnosisScore(null);
+            entity.setAiDiagnosisJson(null);
+        }
         entity.setFullName(truncate(req.fullName().trim(), 64));
-        entity.setTargetRole(truncate(req.targetRole().trim(), 128));
+        entity.setTargetRole(role);
         entity.setCity(truncate(req.city().trim(), 64));
         entity.setExperienceYears(expYears);
         entity.setEducation(truncate(req.education().trim(), 64));
         entity.setExpectedSalaryMin(salaryMin);
         entity.setExpectedSalaryMax(salaryMax);
-        entity.setSkillsJson(objectMapper.writeValueAsString(req.skills() != null ? req.skills() : List.of()));
+        entity.setSkillsJson(objectMapper.writeValueAsString(skills));
         entity.setSummary(req.summary());
-        entity.setRawText((req.rawText() != null && !req.rawText().isBlank()) ? req.rawText() : req.summary());
+        entity.setRawText(rawText);
         entity.setUpdatedAt(LocalDateTime.now());
         if (entity.getCreatedAt() == null) {
             entity.setCreatedAt(LocalDateTime.now());
@@ -119,15 +136,16 @@ public class ResumeController {
         return Result.ok("简历已保存", resumeRepository.save(entity));
     }
 
-    /**
-     * 调用 Python 智能体 3（简历解析与诊断 Agent），持久化诊断评分与改进建议。
-     */
+    public record JobContext(@NotBlank @Size(max = 128) String targetRole,
+                             @NotBlank @Size(max = 4000) String jobDescription) {}
+
     @PostMapping("/{id}/ai-diagnose")
-    public Result<Map<String, Object>> diagnose(@PathVariable Long id, HttpServletRequest request) throws Exception {
+    public Result<Map<String, Object>> diagnose(@PathVariable Long id,
+            @Valid @RequestBody(required = false) JobContext job, HttpServletRequest request) throws Exception {
         UserContext ctx = UserContext.fromRequest(request);
         CandidateResume resume = resumeRepository.findById(id)
                 .orElseThrow(() -> new BizException(40400, "简历不存在: " + id));
-        if (ctx.isCandidate() && ctx.userId() != null && !ctx.userId().equals(resume.getUserId())) {
+        if (!ctx.isAdmin() && (!ctx.isCandidate() || !resume.getUserId().equals(ctx.userId()))) {
             throw new BizException(40300, "无权诊断他人简历");
         }
         String structuredPrefix = resume.getFullName() + " | " + resume.getExperienceYears() + "年经验 | "
@@ -143,32 +161,20 @@ public class ResumeController {
 
         Optional<Map<String, Object>> aiResp = aiClient.post("/api/v1/resume/parse", Map.of(
                 "rawText", content,
-                "targetRole", resume.getTargetRole()
+                "targetRole", job == null ? resume.getTargetRole() : job.targetRole(),
+                "jobDescription", job == null ? "" : job.jobDescription()
         ));
 
         if (aiResp.isPresent() && aiResp.get().get("data") instanceof Map<?, ?> data
-                && data.get("diagnosis") instanceof Map<?, ?> diag) {
-            if (diag.get("score") instanceof Number score) {
-                resume.setAiDiagnosisScore(score.intValue());
+                && data.get("diagnosis") instanceof Map<?, ?> diag && diag.get("score") instanceof Number score) {
+            // 岗位专属建议只返回给当前会话，避免污染简历通用诊断。
+            if (job == null && resumeRepository.saveDiagnosis(id, resume.getUpdatedAt(),
+                    score.intValue(), objectMapper.writeValueAsString(diag)) != 1) {
+                throw new BizException(40901, "诊断期间简历已更新，请刷新后重新诊断");
             }
-            resume.setAiDiagnosisJson(objectMapper.writeValueAsString(diag));
-            resume.setUpdatedAt(LocalDateTime.now());
-            resumeRepository.save(resume);
             return Result.ok(aiResp.get());
         }
-
-        // Java 本地兜底
-        Map<String, Object> fallbackDiag = Map.of(
-                "score", 78,
-                "strengths", List.of("基本信息完整，具备岗位方向定位"),
-                "issues", List.of("AI 服务暂未连接，当前展示 Java 本地规则诊断"),
-                "suggestions", List.of("请按 STAR 法则补充项目量化指标与核心技术栈")
-        );
-        resume.setAiDiagnosisScore(78);
-        resume.setAiDiagnosisJson(objectMapper.writeValueAsString(fallbackDiag));
-        resume.setUpdatedAt(LocalDateTime.now());
-        resumeRepository.save(resume);
-        return Result.ok(Map.of("engine", "java-local-fallback", "degraded", true, "data", Map.of("diagnosis", fallbackDiag)));
+        throw new BizException(50301, "简历诊断服务暂不可用，请稍后重试");
     }
 
     private String truncate(String val, int maxLen) {

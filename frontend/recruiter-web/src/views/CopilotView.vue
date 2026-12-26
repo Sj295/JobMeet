@@ -25,7 +25,10 @@ async function scrollBottom() {
 async function send(q?: string) {
   const text = (q ?? input.value).trim()
   if (!text || sending.value) return
-  store.copilotMessages.value.push({
+  const messages = store.copilotMessages.value
+  const history = messages.filter(m => m.id !== 'hr-welcome').slice(-6)
+    .map(m => ({ role: m.role, content: m.content.slice(0, 1500) }))
+  messages.push({
     id: `u-${Date.now()}`,
     role: 'user',
     content: text,
@@ -39,6 +42,7 @@ async function send(q?: string) {
       http.post('/ai/qa/chat', {
         role: 'RECRUITER',
         question: text,
+        history,
         context: {
           companyName: store.companyName.value,
           openJobsCount: store.jobs.value.filter((j) => j.status === 'OPEN').length,
@@ -49,10 +53,11 @@ async function send(q?: string) {
       })
     )
     const body = res.data || res
-    store.copilotMessages.value.push({
+    messages.push({
       id: `a-${Date.now()}`,
       role: 'assistant',
       content: body.answer || '暂时没有找到对应说明，建议换个问题试试。',
+      engine: res.engine,
       citedSources: body.citedSources || [],
       suggestedActions: body.suggestedActions || [],
       time: formatNowTime()
@@ -116,7 +121,10 @@ function clickAction(act: string) {
             <div v-if="m.suggestedActions?.length" class="act-row">
               <button v-for="a in m.suggestedActions" :key="a" type="button" class="act-chip" @click="clickAction(a)">{{ a }}</button>
             </div>
-            <div class="m-time">{{ m.time }}</div>
+            <div class="m-time">
+              {{ m.time }}
+              <span v-if="m.engine"> · {{ m.engine === 'llm' ? '大模型生成' : '规则兜底' }}</span>
+            </div>
           </div>
         </div>
         <div v-if="sending" class="m-row assistant">

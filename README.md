@@ -58,18 +58,43 @@ bash scripts/start-frontends.sh
 
 初始化脚本生成本机专用的数据库密码、JWT 密钥和回调令牌，已有的 `.env` 会保留。首次启动 MySQL 会导入[演示数据](deploy/mysql/init)。复用旧数据卷时，请沿用该实例的数据库密码。
 
-网关在 `8080`，AI 服务在 `8200`。启动日志在 `.runtime-logs/`。运行 `bash scripts/stop-all.sh` 停止应用，运行 `make infra-down` 停止中间件。
+本地脚本默认只监听 `127.0.0.1`，网关在 `8080`，AI 服务在 `8200`。启动日志在 `.runtime-logs/`。运行 `bash scripts/stop-all.sh` 停止应用，运行 `make infra-down` 停止中间件。启动时 Java 服务使用独立的 JAR 副本，重新打包后需重启应用加载新代码。
 
 ### 使用百炼
 
-不填密钥也能体验规则模式。要使用真实模型，在根目录 `.env` 填写 `DASHSCOPE_API_KEY` 后重启应用。默认对话模型为 `deepseek-v4.1-flash-1214`，向量模型为 `text-embedding-v3`。如果同时填写了 `LLM_API_KEY`，对话服务优先使用它。
+在启动终端导出 `DASHSCOPE_API_KEY` 或在根目录 `.env` 配置该变量，保持 `AI_FORCE_FALLBACK=false` 并重启应用。默认对话模型为 [百炼 DeepSeek](https://help.aliyun.com/zh/model-studio/deepseek-api) 的 `deepseek-v4.1-flash-1214`，向量模型为 `text-embedding-v3`。如果同时填写了 `LLM_API_KEY`，对话服务优先使用它。密钥不应写入前端或提交到 Git。
+
+启用真实模型会把相应任务所需的内容发给百炼，例如搜索词、简历、职位描述或面试回答。可先在求职端搜索“我想在南京找工作”，再到[管理端智能体监控](http://127.0.0.1:5175/#/ai-monitor)查看最近响应模型、Token 用量、向量请求和降级次数。健康接口中的 `llmConfigured` 仅表示已配置。没有密钥时仍可体验本地规则模式。
 
 ```bash
 make verify
 ai-service/.venv/bin/python scripts/e2e-verify.py --bailian
 ```
 
-第二条命令会通过三个前端代理走完一次招聘流程，更新演示企业和词典，写入职位、投递、面试及 Offer。它会把测试输入发往百炼并消耗额度，请仅使用演示库和虚构简历。脚本比较运行前后的计数，任一智能体漏调、出错或降级都会报错。运行期间请避免并发操作。
+第二条命令会通过三个前端代理走完一次招聘流程，更新演示企业和词典，写入新建的 `TEST-ONLY` 测试简历、职位、投递、面试及 Offer。它会向百炼发送合成样本并消耗额度，请只在演示库执行。脚本检查每一步的引擎、面试回调、响应模型和用量增量，遇到降级、错误或漏调即失败。运行期间请避免并发操作。独立部署在其他本机端口时可加 `--port-offset 10000`，对应三个端口 `15173–15175`。
+
+简历中心保存通用诊断。职位详情中的“针对此岗位优化简历”将要求和技能发给模型，结果仅保存在该会话。浏览器按账号保存求职会话、收藏、招聘草稿和备注。旧版本未标注归属的本地数据保留在原位置，不会自动载入当前账号。
+
+### 在临时数据库复测
+
+完成依赖安装、Java 打包后，在根目录运行以下命令。测试会创建独立 MySQL 和 Redis 容器，启动一套本地服务，结束时关闭并清理。脚本使用本机已缓存的 `mysql:8.4`、`redis:7.4-alpine` 镜像。默认使用规则模式，覆盖登录、三端业务接口、并发、数据隔离和服务停机恢复。
+
+```bash
+ai-service/.venv/bin/python scripts/regression/run.py
+```
+
+按需追加以下参数，可以组合使用。
+
+| 参数 | 额外验证与依赖 |
+| --- | --- |
+| `--browser` | 在 Chrome 中检查三种窗口宽度、招聘流程和招聘会。Node 需能加载 `playwright-core` |
+| `--kafka` | 使用本机 `apache/kafka:3.7.1`，检查异步匹配、重复通知和回调恢复 |
+| `--nacos` | 使用本机 `nacos/nacos-server:v2.3.2-slim`，检查 Java 服务注册和健康状态 |
+| `--bailian` | 从终端读取 `DASHSCOPE_API_KEY`，另用合成样本跑真实模型，会消耗额度 |
+
+测试端口为 `13306`、`16379`、`15173–15175`、`18080–18081`、`18200` 和 `28101–28109`。Kafka 另用 `19092`，Nacos 另用 `18848` 和 `19848`。测试服务日志保存在 `.runtime-logs/regression/`。详见[联调记录](docs/integration-check.md)。
+
+招聘会服务首次启动会在 `recruit_jobfair` 库中[补建两张附表](backend-java/recruit-jobfair-service/src/main/resources/jobfair-policy.sql)，保存场地、报名名额、截止时间和参展审核状态。旧报名保留原展位，缺少审核记录的报名按已通过处理。待审核的企业占用名额，驳回后释放名额，通过后分配展位。
 
 ## 顺着一次投递读代码
 

@@ -82,6 +82,8 @@ async function handleRegister(fair: JobFair) {
           </span>
         </div>
 
+        <div v-if="f.address" class="fair-time">{{ f.address }}</div>
+        <div v-if="f.registrationDeadline" class="fair-time">报名截止 {{ formatDateTime(f.registrationDeadline, true) }}</div>
         <p v-if="f.description" class="fair-desc">{{ f.description }}</p>
 
         <div class="fair-foot">
@@ -93,10 +95,10 @@ async function handleRegister(fair: JobFair) {
             v-else
             type="button"
             class="btn btn-sm btn-primary"
-            :disabled="registeringId === f.id || f.status === 'ENDED'"
+            :disabled="registeringId === f.id || f.status === 'ENDED' || f.registrationClosed"
             @click="handleRegister(f)"
           >
-            {{ f.status === 'ENDED' ? '活动已结束' : registeringId === f.id ? '报名中...' : '一键报名参加' }}
+            {{ f.status === 'ENDED' ? '活动已结束' : f.registrationClosed ? '报名已截止' : registeringId === f.id ? '报名中...' : '一键报名参加' }}
           </button>
         </div>
       </article>

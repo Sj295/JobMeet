@@ -2,6 +2,9 @@ package com.jobmeet.application;
 
 import com.jobmeet.application.controller.ApplicationController;
 import com.jobmeet.application.entity.JobApplication;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jobmeet.common.client.HiringRecords;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import com.jobmeet.common.exception.BizException;
 import com.jobmeet.common.model.Result;
 import org.junit.jupiter.api.Test;
@@ -14,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 @SpringBootTest
 @TestPropertySource(properties = {
@@ -34,11 +38,22 @@ class ApplicationServiceTest {
     @Autowired
     private ApplicationController controller;
 
+    @MockBean
+    private HiringRecords records;
+
     @Test
     void shouldEnforceIdempotencyCallbackAndStateMachine() throws Exception {
         MockHttpServletRequest req = new MockHttpServletRequest();
         req.addHeader("X-User-Id", "2");
         req.addHeader("X-Username", "cand_demo");
+        req.addHeader("X-User-Role", "CANDIDATE");
+        var mapper = new ObjectMapper();
+        when(records.job(any(), eq(101L))).thenReturn(mapper.readTree("""
+                {"title":"AI应用与智能体开发工程师","status":"OPEN","companyId":1,"recruiterId":1}
+                """));
+        when(records.resume(any(), eq(201L))).thenReturn(mapper.readTree("""
+                {"userId":2,"fullName":"TEST","experienceYears":4}
+                """));
 
         var submitReq = new ApplicationController.SubmitApplicationRequest(
                 101L, "AI应用与智能体开发工程师", 1L, 1L, 2L, "林知远", 201L,
@@ -52,6 +67,10 @@ class ApplicationServiceTest {
         // 相同幂等键再次请求返回既有记录，不重复创建
         Result<JobApplication> second = controller.submit(submitReq, req);
         assertEquals(appId, second.data().getId());
+        var differentJob = new ApplicationController.SubmitApplicationRequest(
+                102L, "另一岗位", 1L, 1L, 2L, "测试", 201L,
+                "idem-test-1", List.of(), List.of(), "测试", 0);
+        assertEquals(40902, assertThrows(BizException.class, () -> controller.submit(differentJob, req)).getCode());
 
         // Python AI 异步回调写入匹配分并推进至 SCREENED
         var cbReq = new ApplicationController.MatchCallbackRequest(
@@ -65,6 +84,9 @@ class ApplicationServiceTest {
         assertTrue(cbDup.message().contains("幂等"));
 
         // 合法流转 SCREENED -> INTERVIEW_INVITED
+        req.removeHeader("X-User-Role");
+        req.addHeader("X-User-Role", "RECRUITER");
+        req.addHeader("X-Company-Id", "1");
         Result<JobApplication> invited = controller.transition(
                 appId, new ApplicationController.TransitionRequest("INTERVIEW_INVITED", "发起AI面试"), req);
         assertEquals("INTERVIEW_INVITED", invited.data().getStatus());

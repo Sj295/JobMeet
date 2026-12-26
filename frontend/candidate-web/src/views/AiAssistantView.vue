@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { http, parseJsonArray, unwrap } from '../api'
 import Icon from '../components/Icon.vue'
 import { useCandidateStore } from '../composables/useCandidateStore'
@@ -85,6 +85,11 @@ function toggleBookmark(session: AssistantSession) {
 }
 
 async function runQuickStarter(mode: 'job-search' | 'resume' | 'job-analysis' | 'mock-interview', presetJob?: JobPosting) {
+  if (sending.value) return
+  if (mode !== 'job-search' && !store.loggedIn.value) {
+    store.openAuthModal('login', () => runQuickStarter(mode, presetJob))
+    return
+  }
   const session = currentSession.value && !currentSession.value.messages.length
     ? currentSession.value
     : store.createAssistantSession(mode, QUICK_STARTERS.find((x) => x.key === mode)?.title || 'AI 会话', presetJob?.id)
@@ -102,10 +107,6 @@ async function runQuickStarter(mode: 'job-search' | 'resume' | 'job-analysis' | 
   }
 
   if (mode === 'resume') {
-    if (!store.loggedIn.value) {
-      store.openAuthModal('login', () => runQuickStarter('resume', presetJob))
-      return
-    }
     const resume = store.activeResume.value
     if (!resume) {
       pushMsg(session, {
@@ -125,18 +126,17 @@ async function runQuickStarter(mode: 'job-search' | 'resume' | 'job-analysis' | 
     sending.value = true
     await scrollBottom()
     try {
-      const diag = await store.diagnoseResume(resume.id)
-      if (diag) {
-        pushMsg(session, {
-          role: 'assistant',
-          kind: 'resume-diagnosis',
-          content: presetJob
-            ? `已结合「${presetJob.title}」完成简历诊断，你可以对照以下维度直接前往编辑简历：`
-            : '已完成你的在线简历 AI 诊断，以下是综合评分与优化建议：',
-          diagnosis: diag,
-          suggestedActions: ['前往编辑在线简历', '帮我找匹配职位']
-        })
-      }
+      const { diagnosis, engine } = await store.diagnoseResume(resume.id, presetJob)
+      pushMsg(session, {
+        role: 'assistant',
+        kind: 'resume-diagnosis',
+        content: presetJob
+          ? `已结合「${presetJob.title}」完成简历诊断。岗位专属建议保存在本次会话中。`
+          : '已完成在线简历诊断。你可以根据以下建议修改简历。',
+        diagnosis,
+        engine,
+        suggestedActions: ['前往编辑在线简历', '帮我找匹配职位']
+      })
     } catch (e: any) {
       store.showToast(`诊断失败：${e.message}`, 'error')
     } finally {
@@ -162,7 +162,7 @@ async function runQuickStarter(mode: 'job-search' | 'resume' | 'job-analysis' | 
       content: `请帮我深度分析「${targetJob.companyName} · ${targetJob.title}」的岗位要求与我的匹配差距。`
     })
     let match = store.computeJobMatchPreview(targetJob)
-    let engineUsed = ''
+    let engineUsed = 'local'
     if (store.loggedIn.value && store.activeResume.value) {
       sending.value = true
       await scrollBottom()
@@ -207,8 +207,8 @@ async function runQuickStarter(mode: 'job-search' | 'resume' | 'job-analysis' | 
             basisLabel: engineUsed === 'llm' ? 'AI 大模型实时深度评估' : 'AI 匹配引擎评估'
           }
         }
-      } catch {
-        // 降级使用本地预览匹配
+      } catch (e: any) {
+        store.showToast(`实时评估失败，显示已有匹配信息。 ${e.message}`, 'warning')
       } finally {
         sending.value = false
       }
@@ -226,10 +226,6 @@ async function runQuickStarter(mode: 'job-search' | 'resume' | 'job-analysis' | 
   }
 
   if (mode === 'mock-interview') {
-    if (!store.loggedIn.value) {
-      store.openAuthModal('login', () => runQuickStarter('mock-interview', presetJob))
-      return
-    }
     const targetJob =
       presetJob ||
       (session.targetJobId ? store.allPublicJobs.value.find((j) => j.id === session.targetJobId) : null) ||
@@ -259,7 +255,7 @@ async function executeMockInterviewTurn(session: AssistantSession, answer: strin
       role: m.role === 'assistant' ? 'interviewer' : 'candidate',
       stage: m.interviewMeta?.stage || session.interviewStage || 'OPENING',
       content: m.content,
-      score: m.interviewMeta?.score ?? null
+      score: m.role === 'user' ? m.interviewMeta?.score ?? null : null
     }))
 
   const prevStage = session.interviewStage || 'OPENING'
@@ -327,6 +323,7 @@ async function executeMockInterviewTurn(session: AssistantSession, answer: strin
     // 失败时撤回刚压入的用户回答，防止重试时历史重复污染
     if (pushedUserMsgId) {
       session.messages = session.messages.filter((m) => m.id !== pushedUserMsgId)
+      if (currentSession.value?.id === session.id) inputText.value = answer || ''
       store.saveAssistantSessions()
     }
     store.showToast(`模拟面试调用失败：${e.message}`, 'error')
@@ -357,7 +354,8 @@ async function handleSend(overrideText?: string, forceMode?: AssistantSession['m
   const looksLikeQuestion = /(怎么|如何|为什么|常考|准备|区别|流程|技巧|建议|需要注意|是什么|\?|？)/i.test(text)
   const shouldSearchJobs =
     forceMode === 'job-search' ||
-    (!looksLikeQuestion && /(找工作|搜.*(职位|岗位)|推荐.*(职位|岗位)|有什么.*(岗位|职位)|查.*(岗位|职位)|k以上|k以下)/i.test(text))
+    /(推荐|查|搜|找|有什么|有哪些).*(职位|岗位|工作|实习)/.test(text) ||
+    (!looksLikeQuestion && /k以上|k以下/i.test(text))
 
   try {
     if (shouldSearchJobs) {
@@ -375,6 +373,7 @@ async function handleSend(overrideText?: string, forceMode?: AssistantSession['m
           ? `已根据你的要求${parts.length ? `（${parts.join(' · ')}）` : ''}匹配到 ${items.length} 个高相关职位，你可以在下方直接收藏、沟通或一键投递：`
           : '暂未匹配到完全符合条件的在招职位，建议放宽城市或薪资条件后重试。',
         jobs: items,
+        engine: intent?.engine,
         suggestedActions: ['放宽条件查看全部职位', '帮我改简历']
       })
     } else if (store.loggedIn.value) {
@@ -383,9 +382,10 @@ async function handleSend(overrideText?: string, forceMode?: AssistantSession['m
         http.post('/ai/qa/chat', {
           role: 'CANDIDATE',
           question: text,
+          history: session.messages.slice(0, -1).filter(m => !m.kind || m.kind === 'text')
+            .slice(-6).map(m => ({ role: m.role, content: m.content.slice(0, 1500) })),
           context: activeRes
             ? {
-                fullName: activeRes.fullName,
                 targetRole: activeRes.targetRole,
                 city: activeRes.city,
                 education: activeRes.education,
@@ -446,6 +446,9 @@ function handleSuggestedAction(action: string) {
     return
   }
   if (action.includes('放宽条件') || action.includes('全部职位')) {
+    store.searchQuery.value = ''
+    store.searchCity.value = '全国'
+    store.loadPublicJobs()
     store.navigate('jobs')
     return
   }
@@ -470,24 +473,14 @@ function handleSuggestedAction(action: string) {
   handleSend(action)
 }
 
-// Auto-trigger if navigated here with an empty task session from JobDetailView
-watch(
-  () => currentSession.value?.id,
-  () => {
-    const s = currentSession.value
-    if (s && !s.messages.length && s.mode !== 'general' && !sending.value) {
-      const targetJob = s.targetJobId
-        ? store.allPublicJobs.value.find((j) => j.id === s.targetJobId)
-        : undefined
-      runQuickStarter(s.mode, targetJob)
-    }
-  },
-  { immediate: true }
-)
-
 onMounted(() => {
-  if (!store.assistantSessions.value.length) {
-    store.createAssistantSession('general', '新的求职会话')
+  // 仅接收本次从职位详情发起的任务。切换或恢复历史会话不重复调用模型。
+  const s = currentSession.value
+  if (s && s.id === store.pendingAssistantActionId.value && s.mode !== 'general') {
+    store.pendingAssistantActionId.value = ''
+    const job = store.allPublicJobs.value.find(j => j.id === s.targetJobId)
+      ?? (store.viewingJob.value?.id === s.targetJobId ? store.viewingJob.value : undefined)
+    runQuickStarter(s.mode, job ?? undefined)
   }
 })
 </script>
@@ -567,7 +560,7 @@ onMounted(() => {
 
       <div ref="chatScrollRef" class="chat-body">
         <!-- Empty Welcome with 4 Quick Functional Starters -->
-        <div v-if="!currentSession || !currentSession.messages.length" class="starter-wrap">
+        <div v-if="!currentSession || (!currentSession.messages.length && !sending)" class="starter-wrap">
           <h2 class="starter-heading">你好，我是职遇 JobMeet AI 求职助手</h2>
           <p class="starter-sub">选择一个高频求职任务，或直接在下方输入你的求职诉求</p>
           <div class="starter-grid">
@@ -711,7 +704,10 @@ onMounted(() => {
                   </button>
                 </div>
               </div>
-              <div class="m-time">{{ m.time }}</div>
+              <div class="m-time">
+                {{ m.time }}
+                <span v-if="m.engine"> · {{ m.engine === 'llm' ? '大模型生成' : m.engine === 'local' ? '本地预览' : '规则兜底' }}</span>
+              </div>
             </div>
           </div>
 

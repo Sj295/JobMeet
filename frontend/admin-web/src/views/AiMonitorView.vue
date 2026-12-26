@@ -57,13 +57,6 @@ const agentMatrix = computed(() => {
   })
 })
 
-const successRateText = computed(() => {
-  const m = store.aiMetrics.value
-  if (!m.totalCalls) return '—'
-  const ok = Math.max(0, m.totalCalls - (m.errorCalls || 0))
-  return ((ok / m.totalCalls) * 100).toFixed(1)
-})
-
 const fallbackRatePct = computed(() => ((store.aiMetrics.value.fallbackRate || 0) * 100).toFixed(1))
 
 const avgOverallLatency = computed(() => {
@@ -76,13 +69,8 @@ const avgOverallLatency = computed(() => {
 
 const engineBannerMeta = computed(() => {
   if (store.initialLoading.value) return { cls: 'strip-ok', pill: 'info', label: '正在检测智能引擎...' }
-  if (store.aiHealth.value.status !== 'UP') return { cls: 'strip-danger', pill: 'danger', label: '服务离线异常' }
-  if (store.aiHealth.value.lastLlmError) return { cls: 'strip-warn', pill: 'warning', label: '最近一次模型调用失败，已降级' }
-  if (store.aiHealth.value.mode === 'llm' && !store.aiMetrics.value.llmCalls) {
-    return { cls: 'strip-ok', pill: 'info', label: '已配置大模型，等待首次调用成功' }
-  }
-  if (store.aiHealth.value.mode === 'llm') return { cls: 'strip-ok', pill: 'success', label: '大模型引擎在线运行' }
-  return { cls: 'strip-warn', pill: 'warning', label: '规则兜底模式运行中' }
+  const { tone, label } = store.aiStatus.value
+  return { cls: tone === 'danger' ? 'strip-danger' : tone === 'warning' ? 'strip-warn' : 'strip-ok', pill: tone, label }
 })
 
 const maxLatencyMs = computed(() => Math.max(500, ...agentMatrix.value.map((a) => a.avgLatencyMs)))
@@ -126,7 +114,10 @@ function setupAutoRefresh() {
 }
 
 watch(() => store.settings.value.monitorAutoRefreshSec, setupAutoRefresh)
-onMounted(setupAutoRefresh)
+onMounted(() => {
+  store.refreshAiOnly()
+  setupAutoRefresh()
+})
 onBeforeUnmount(() => {
   if (timer !== null) window.clearInterval(timer)
 })
@@ -183,11 +174,12 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- 异常提醒条 -->
-    <div v-if="store.aiHealth.value.lastLlmError" class="error-banner mb-16">
+    <div v-if="store.aiHealth.value.lastLlmError || store.aiHealth.value.lastEmbeddingError" class="error-banner mb-16">
       <div class="flex-center">
         <Icon name="alert-triangle" :size="16" style="color: var(--danger);" />
         <strong>最近模型调用异常：</strong>
-        <span>{{ store.aiHealth.value.lastLlmError }}</span>
+        <span v-if="store.aiHealth.value.lastLlmError">对话模型 {{ store.aiHealth.value.lastLlmError }}</span>
+        <span v-if="store.aiHealth.value.lastEmbeddingError">向量模型 {{ store.aiHealth.value.lastEmbeddingError }}</span>
       </div>
       <button type="button" class="link-btn danger" @click="store.setMenu('ai-degradation')">查看详情</button>
     </div>
@@ -222,9 +214,9 @@ onBeforeUnmount(() => {
 
       <div class="kpi-card">
         <div class="kpi-body">
-          <div class="kpi-label">调用成功率</div>
+          <div class="kpi-label">大模型直出率</div>
           <div class="kpi-value-row">
-            <span class="kpi-value">{{ successRateText }}</span>
+            <span class="kpi-value">{{ store.modelRate.value }}</span>
             <span v-if="store.aiMetrics.value.totalCalls" class="kpi-unit">%</span>
           </div>
           <div class="kpi-meta">
@@ -379,7 +371,9 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="telemetry-note mt-16">
-            注：当前后端监控接口实时采集调用次数、降级次数、异常数及平均响应耗时；Token 消耗统计将在模型网关计量字段接入后自动呈现。
+            <div>最近响应模型 {{ store.aiMetrics.value.lastResponseModel || '暂无响应' }}</div>
+            <div>本次启动累计输入 {{ store.aiMetrics.value.inputTokens?.toLocaleString() ?? '—' }} Token · 输出 {{ store.aiMetrics.value.outputTokens?.toLocaleString() ?? '—' }} Token</div>
+            <div>向量模型 {{ store.aiHealth.value.embeddingModel || '—' }} · 调用 {{ store.aiMetrics.value.embeddingCalls ?? '—' }} 次 · 降级 {{ store.aiMetrics.value.embeddingFallbacks ?? '—' }} 次</div>
           </div>
         </div>
       </div>

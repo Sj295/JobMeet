@@ -16,21 +16,24 @@ from app.schemas.contracts import (
 
 
 class _AnalyticsInsightLLMOutput(BaseModel):
-    predictedFillDays: int = Field(default=14, ge=1, le=180)
+    predictedFillDays: int = Field(ge=1, le=180)
     bottlenecks: list[str] = Field(default_factory=list)
     recommendations: list[str] = Field(default_factory=list)
-    executiveSummary: str = ""
+    executiveSummary: str = Field(min_length=1)
 
 
-class AnalyticsState(TypedDict, total=False):
-    request: AnalyticsForecastRequest
+class AnalyticsUpdate(TypedDict, total=False):
     baseline: AnalyticsForecastData
     result: AnalyticsForecastData
     engine: str
     trace_nodes: list[str]
 
 
-async def compute_metrics_node(state: AnalyticsState) -> AnalyticsState:
+class AnalyticsState(AnalyticsUpdate):
+    request: AnalyticsForecastRequest
+
+
+async def compute_metrics_node(state: AnalyticsState) -> AnalyticsUpdate:
     """精确数值指标一律由程序确定性计算，杜绝大模型算术幻觉。"""
     baseline = fallback_analytics_forecast(state["request"])
     return {
@@ -39,8 +42,10 @@ async def compute_metrics_node(state: AnalyticsState) -> AnalyticsState:
     }
 
 
-async def forecast_insight_node(state: AnalyticsState) -> AnalyticsState:
+async def forecast_insight_node(state: AnalyticsState) -> AnalyticsUpdate:
     req = state["request"]
+    if "baseline" not in state:
+        raise RuntimeError("缺少规则基准结果")
     base = state["baseline"]
     f = req.funnel
     prompt = (

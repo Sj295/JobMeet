@@ -41,7 +41,7 @@ async function handleJoin(fair: JobFair) {
     <div class="page-header">
       <div>
         <h1 class="page-title">招聘会参展</h1>
-        <p class="page-subtitle">报名参加平台线上/线下专场招聘会，自动分配企业展位号并吸引高匹配人才投递。</p>
+        <p class="page-subtitle">申请参加线上或线下招聘会。需要审核的场次将在审核通过后分配展位。</p>
       </div>
     </div>
 
@@ -87,17 +87,19 @@ async function handleJoin(fair: JobFair) {
             <template v-if="store.myFairRegMap.value[f.id]">
               <span class="status-pill success">
                 <span class="status-dot" />
-                <span>已参展{{ store.myFairRegMap.value[f.id].boothNo ? ` · 展位 ${store.myFairRegMap.value[f.id].boothNo}` : '' }}</span>
+                <span v-if="store.myFairRegMap.value[f.id].reviewStatus === 'PENDING'">待审核</span>
+                <span v-else-if="store.myFairRegMap.value[f.id].reviewStatus === 'REJECTED'">已驳回</span>
+                <span v-else>已参展{{ store.myFairRegMap.value[f.id].boothNo ? ` · 展位 ${store.myFairRegMap.value[f.id].boothNo}` : '' }}</span>
               </span>
             </template>
             <button
               v-else
               type="button"
               class="btn btn-sm btn-primary"
-              :disabled="registeringId === f.id || f.status === 'ENDED'"
+              :disabled="registeringId === f.id || f.status === 'ENDED' || f.registrationClosed"
               @click="handleJoin(f)"
             >
-              {{ f.status === 'ENDED' ? '已结束' : registeringId === f.id ? '申请中...' : '申请企业参展' }}
+              {{ f.status === 'ENDED' ? '已结束' : f.registrationClosed ? '报名已截止' : registeringId === f.id ? '申请中...' : '申请企业参展' }}
             </button>
           </div>
         </article>
@@ -123,6 +125,8 @@ async function handleJoin(fair: JobFair) {
               </span>
             </div>
           </div>
+          <div v-if="detailFair.address" class="kv-item-full">{{ detailFair.address }}</div>
+          <div v-if="detailFair.registrationDeadline" class="kv-item-full">报名截止 {{ formatDateTime(detailFair.registrationDeadline) }}</div>
           <div class="kv-item-full">
             <div class="kv-label">举办时间</div>
             <div class="kv-value td-num">{{ formatDateTime(detailFair.startTime) }} ~ {{ formatDateTime(detailFair.endTime) }}</div>
@@ -136,7 +140,7 @@ async function handleJoin(fair: JobFair) {
       <template #footer>
         <button type="button" class="btn" @click="detailOpen = false">关闭</button>
         <button
-          v-if="detailFair && !store.myFairRegMap.value[detailFair.id] && detailFair.status !== 'ENDED'"
+          v-if="detailFair && !store.myFairRegMap.value[detailFair.id] && detailFair.status !== 'ENDED' && !detailFair.registrationClosed"
           type="button"
           class="btn btn-primary"
           :disabled="registeringId === detailFair.id"

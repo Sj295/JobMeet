@@ -5,6 +5,7 @@ import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "job_fair")
+@SecondaryTable(name = "job_fair_policy", pkJoinColumns = @PrimaryKeyJoinColumn(name = "fair_id"))
 public class JobFair {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -30,6 +31,33 @@ public class JobFair {
 
     @Column(columnDefinition = "TEXT")
     private String description;
+
+    @Column(table = "job_fair_policy", length = 512)
+    private String address;
+    @Column(table = "job_fair_policy", name = "registration_deadline")
+    private LocalDateTime registrationDeadline;
+    @Column(table = "job_fair_policy", name = "company_limit")
+    private Integer companyLimit;
+    @Column(table = "job_fair_policy", name = "candidate_limit")
+    private Integer candidateLimit;
+    @Column(table = "job_fair_policy", name = "need_audit")
+    private Boolean needAudit;
+
+    public String getAddress() { return address; }
+    public void setAddress(String value) { address = value; }
+    public LocalDateTime getRegistrationDeadline() { return registrationDeadline; }
+    public void setRegistrationDeadline(LocalDateTime value) { registrationDeadline = value; }
+    public Integer getCompanyLimit() { return companyLimit; }
+    public void setCompanyLimit(Integer value) { companyLimit = value; }
+    public Integer getCandidateLimit() { return candidateLimit; }
+    public void setCandidateLimit(Integer value) { candidateLimit = value; }
+    public boolean isNeedAudit() { return Boolean.TRUE.equals(needAudit); }
+    public void setNeedAudit(boolean value) { needAudit = value; }
+    public boolean isRegistrationClosed() {
+        var now = LocalDateTime.now();
+        return "ENDED".equals(status) || !endTime.isAfter(now)
+                || (registrationDeadline != null && !registrationDeadline.isAfter(now));
+    }
 
     @Column(nullable = false, length = 32)
     private String status = "UPCOMING";

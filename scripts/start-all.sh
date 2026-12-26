@@ -53,6 +53,13 @@ start_bg() {
     echo "[SKIP] $name already running (PID $(cat "$pid_file"))"
     return 0
   fi
+  if [[ "$name" == recruit-* ]]; then
+    # Spring Boot 会延迟读取嵌套依赖，重新打包 target 时不能覆盖运行中的 jar。
+    local runtime_jar="$PID_DIR/$name.jar"
+    cp "$1" "$runtime_jar.tmp"
+    mv -f "$runtime_jar.tmp" "$runtime_jar"
+    set -- java -Xms128m -Xmx256m -jar "$runtime_jar"
+  fi
   # 独立会话，避免启动终端退出时连带停止服务。
   "$ROOT_DIR/ai-service/.venv/bin/python" - "$pid_file" "$LOG_DIR/$name.log" "$@" <<'PYTHON'
 import subprocess
@@ -68,7 +75,10 @@ PYTHON
 }
 
 # 1. 启动 Python AI & 7大智能体服务 (8200)
-start_bg "ai-service" "$ROOT_DIR/ai-service/.venv/bin/uvicorn" app.main:app --app-dir "$ROOT_DIR/ai-service" --host 0.0.0.0 --port 8200
+start_bg "ai-service" "$ROOT_DIR/ai-service/.venv/bin/uvicorn" app.main:app --app-dir "$ROOT_DIR/ai-service" --host "${AI_HOST:-127.0.0.1}" --port 8200
+# 模型密钥只交给 AI 服务，Java 服务通过 HTTP 调用。
+unset DASHSCOPE_API_KEY LLM_API_KEY EMBEDDING_API_KEY
+export SERVER_ADDRESS="${SERVER_ADDRESS:-127.0.0.1}"
 
 # 2. 启动 9 个 Java 业务微服务 + BFF + Gateway
 JAVA_SERVICES=(
@@ -91,7 +101,8 @@ for svc in "${JAVA_SERVICES[@]}"; do
     echo "[ERROR] Missing jar: $jar (run 'make java-build' first)"
     exit 1
   fi
-  start_bg "$svc" java -Xms128m -Xmx256m -jar "$jar"
+  start_bg "$svc" "$jar"
 done
 
-echo "All backend services launch commands submitted. Logs: $LOG_DIR"
+"$ROOT_DIR/ai-service/.venv/bin/python" "$ROOT_DIR/scripts/wait-ready.py" ai-service "${JAVA_SERVICES[@]}"
+echo "Backend services are listening. Logs: $LOG_DIR"

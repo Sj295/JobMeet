@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import math
@@ -81,7 +82,7 @@ async def embed_texts(texts: list[str], dim: int | None = None) -> tuple[list[li
 
         try:
             api_vectors: dict[int, list[float]] = {}
-            async with httpx.AsyncClient(timeout=timeout_sec) as client:
+            async with asyncio.timeout(timeout_sec), httpx.AsyncClient(timeout=timeout_sec) as client:
                 for start in range(0, len(non_empty_indices), batch_size):
                     idx_slice = non_empty_indices[start : start + batch_size]
                     batch_inputs = [cleaned[i] for i in idx_slice]
@@ -96,14 +97,19 @@ async def embed_texts(texts: list[str], dim: int | None = None) -> tuple[list[li
                         resp = await client.post(url, headers=headers, json=payload)
                     resp.raise_for_status()
                     data = resp.json()
-                    items = sorted(data["data"], key=lambda x: x.get("index", 0))
-                    if len(items) != len(idx_slice):
-                        raise ValueError(f"Embedding response length mismatch: {len(items)} != {len(idx_slice)}")
+                    items = sorted(data["data"], key=lambda x: x["index"])
+                    if [item["index"] for item in items] != list(range(len(idx_slice))):
+                        raise ValueError("Invalid embedding indices")
                     for orig_idx, item in zip(idx_slice, items):
-                        api_vectors[orig_idx] = item["embedding"]
+                        vector = item["embedding"]
+                        if not vector or not all(math.isfinite(x) for x in vector):
+                            raise ValueError("Invalid embedding values")
+                        api_vectors[orig_idx] = vector
 
             # 确认实际维度，空白文本填充等维零向量以保证同一批维度一致
             actual_dim = len(next(iter(api_vectors.values())))
+            if any(len(v) != actual_dim for v in api_vectors.values()):
+                raise ValueError("Inconsistent embedding dimensions")
             result = [api_vectors.get(i, [0.0] * actual_dim) for i in range(len(texts))]
             _last_embedding_error = None
             metrics_store.record_embedding("llm")

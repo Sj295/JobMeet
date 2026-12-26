@@ -35,8 +35,7 @@ class _MatchLLMOutput(BaseModel):
     summary: str = ""
 
 
-class MatchState(TypedDict, total=False):
-    request: MatchEvaluateRequest
+class MatchUpdate(TypedDict, total=False):
     callback_authorized: bool
     vector_sim: float
     baseline: MatchEvaluationResult
@@ -44,6 +43,10 @@ class MatchState(TypedDict, total=False):
     engine: str
     callback_delivered: bool | None
     trace_nodes: list[str]
+
+
+class MatchState(MatchUpdate):
+    request: MatchEvaluateRequest
 
 
 def _dedup_ci(items: list[str]) -> list[str]:
@@ -60,7 +63,7 @@ def _dedup_ci(items: list[str]) -> list[str]:
     return out
 
 
-async def vector_similarity_node(state: MatchState) -> MatchState:
+async def vector_similarity_node(state: MatchState) -> MatchUpdate:
     req = state["request"]
     job_text = f"{req.jobTitle} {' '.join(req.jobSkills)} {req.jobDescription}".strip()
     cand_text = f"{' '.join(req.candidateSkills)} {req.resumeSummary}".strip()
@@ -97,8 +100,10 @@ async def vector_similarity_node(state: MatchState) -> MatchState:
     }
 
 
-async def evaluate_node(state: MatchState) -> MatchState:
+async def evaluate_node(state: MatchState) -> MatchUpdate:
     req = state["request"]
+    if "baseline" not in state:
+        raise RuntimeError("缺少规则基准结果")
     baseline = state["baseline"]
     prompt = (
         f"岗位：{req.jobTitle}（城市：{req.jobCity}，经验：{req.jobExperience}，学历：{req.jobEducation}）\n"
@@ -142,13 +147,15 @@ async def evaluate_node(state: MatchState) -> MatchState:
     }
 
 
-async def callback_node(state: MatchState) -> MatchState:
+async def callback_node(state: MatchState) -> MatchUpdate:
     req = state["request"]
     if not req.callbackUrl or req.applicationId is None:
         return {"callback_delivered": None, "trace_nodes": [*state.get("trace_nodes", []), "callback:skipped"]}
     if not state.get("callback_authorized", True):
         return {"callback_delivered": False, "trace_nodes": [*state.get("trace_nodes", []), "callback:unauthorized"]}
 
+    if "result" not in state:
+        raise RuntimeError("匹配回调前缺少评估结果")
     payload = {
         "applicationId": req.applicationId,
         "eventId": req.eventId or f"match-{req.applicationId}-{uuid.uuid4().hex[:8]}",

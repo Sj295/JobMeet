@@ -12,6 +12,10 @@ import uuid
 import httpx
 
 GATEWAY = os.getenv("E2E_GATEWAY", "http://127.0.0.1:8080")
+TEST_COMPANY = "E2E-TEST"
+TEST_PROFILE = "TEST-ONLY"
+TEST_SKILLS = ["Python", "FastAPI", "LangGraph", "Kafka", "Redis"]
+TEST_SUMMARY = "虚构联调样本。练习项目通过 Redis 缓存与 Kafka 异步任务优化检索，模拟延迟降低 20%。"
 
 
 def assert_ok(resp: httpx.Response, label: str):
@@ -26,9 +30,19 @@ def assert_ok(resp: httpx.Response, label: str):
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--bailian", action="store_true", help="通过三端 Vite 代理验证真实百炼调用，禁止降级")
-    live = parser.parse_args().bailian
-    ports = {"hr_demo": 5173, "cand_demo": 5174, "admin": 5175}
+    parser.add_argument("--port-offset", type=int, default=0, help="隔离环境中三端 Vite 的端口偏移量，仅配合 --bailian 使用")
+    args = parser.parse_args()
+    live = args.bailian
+    if args.port_offset and not live:
+        parser.error("--port-offset 需要 --bailian")
+    ports = {name: port + args.port_offset for name, port in (
+        ("hr_demo", 5173), ("cand_demo", 5174), ("admin", 5175)
+    )}
     sessions = {}
+
+    def check_engine(label: str, response: dict, key: str = "engine"):
+        if live and (response.get(key) != "llm" or response.get("degraded")):
+            raise AssertionError(f"{label} 未返回真实模型结果，{key}={response.get(key)}")
 
     def route_frontend(request: httpx.Request):
         if not live:
@@ -36,13 +50,13 @@ def main() -> int:
         if request.url.path == "/api/auth/login":
             port = ports[json.loads(request.content)["username"]]
         else:
-            default = 5174 if request.url.path == "/api/jobs/search" else 5175
+            default = ports["cand_demo"] if request.url.path == "/api/jobs/search" else ports["admin"]
             port = sessions.get(request.headers.get("authorization"), default)
         request.url = request.url.copy_with(port=port)
         request.headers["host"] = request.url.netloc.decode()
 
     base = "http://127.0.0.1:8080" if live else GATEWAY
-    with httpx.Client(base_url=base, timeout=60.0, event_hooks={"request": [route_frontend]}) as client:
+    with httpx.Client(base_url=base, timeout=60.0, trust_env=not live, event_hooks={"request": [route_frontend]}) as client:
         # 1. AI 服务健康检查（穿透 Gateway /api/ai/health -> Python /api/v1/health）
         health = assert_ok(client.get("/api/ai/health"), "AI Health")
         print(f"1. [PASS] Gateway -> Python AI Health: status={health['status']}, mode={health['mode']}, agents={len(health['agents'])}")
@@ -100,7 +114,7 @@ def main() -> int:
         jd_res = assert_ok(
             client.post("/api/jobs/ai-generate", headers=hr_headers, json={
                 "title": "多智能体平台架构师",
-                "companyName": "星云智创科技有限公司",
+                "companyName": TEST_COMPANY,
                 "city": "北京",
                 "experienceYears": "3-5年",
                 "salaryMin": 30,
@@ -110,11 +124,13 @@ def main() -> int:
             }),
             "Agent #1 JD Generate"
         )
+        check_engine("JD", jd_res["data"])
         jd_body = jd_res["data"]["data"]
+        assert jd_body["description"].strip() and jd_body["requirements"].strip()
         job_create = assert_ok(
             client.post("/api/jobs", headers=hr_headers, json={
                 "companyId": 1,
-                "companyName": "星云智创科技有限公司",
+                "companyName": TEST_COMPANY,
                 "title": f"多智能体平台架构师-{uuid.uuid4().hex[:4]}",
                 "category": "AI/大模型",
                 "city": "北京",
@@ -141,11 +157,22 @@ def main() -> int:
         assert search_res["data"]["total"] >= 1
         assert search_res["data"]["parsedIntent"]["city"] == "北京"
         assert "MCP" in search_res["data"]["parsedIntent"]["skills"]
+        check_engine("搜索", search_res["data"]["parsedIntent"])
+        assert any(item["job"]["id"] == new_job["id"] for item in search_res["data"]["items"])
 
+        # 永远只诊断本次新建的无个人信息样本，不读取已有账号的简历内容。
+        sample = assert_ok(client.post("/api/resumes", headers=cand_headers, json={
+            "fullName": TEST_PROFILE, "targetRole": "测试平台工程师", "city": "北京",
+            "experienceYears": 3, "education": "本科", "skills": TEST_SKILLS,
+            "summary": TEST_SUMMARY, "rawText": TEST_SUMMARY,
+        }), "Create Synthetic Sample")["data"]
+        assert sample["fullName"] == TEST_PROFILE and sample["rawText"] == TEST_SUMMARY
+        resume_id = sample["id"]
         diag_res = assert_ok(
-            client.post("/api/resumes/201/ai-diagnose", headers=cand_headers),
+            client.post(f"/api/resumes/{resume_id}/ai-diagnose", headers=cand_headers),
             "Agent #3 Resume Diagnose"
         )
+        check_engine("简历诊断", diag_res["data"])
         diag_score = diag_res["data"]["data"]["diagnosis"]["score"]
         print(f"5. [PASS] 应聘端 Agent #2 意图搜索命中 {search_res['data']['total']} 岗(含新词 MCP) + Agent #3 简历诊断 {diag_score} 分")
 
@@ -157,13 +184,13 @@ def main() -> int:
             "companyId": 1,
             "recruiterId": 1,
             "candidateId": 2,
-            "candidateName": "林知远",
-            "resumeId": 201,
+            "candidateName": TEST_PROFILE,
+            "resumeId": resume_id,
             "idempotencyKey": idem_key,
             "jobSkills": jd_body["skills"],
-            "candidateSkills": ["Java", "Spring Cloud Alibaba", "Python", "FastAPI", "LangGraph", "Kafka", "Redis"],
-            "resumeSummary": "4年微服务与 LangGraph 多智能体生产落地经验",
-            "candidateExperienceYears": 4
+            "candidateSkills": TEST_SKILLS,
+            "resumeSummary": TEST_SUMMARY,
+            "candidateExperienceYears": 3
         }
         app1 = assert_ok(client.post("/api/applications", headers=cand_headers, json=apply_payload), "Submit Application")
         app2 = assert_ok(client.post("/api/applications", headers=cand_headers, json=apply_payload), "Idempotent Replay")
@@ -171,6 +198,7 @@ def main() -> int:
         assert app2["data"]["id"] == app_id, "Idempotency failed!"
         assert app1["data"]["status"] == "SCREENED"
         assert app1["data"]["matchScore"] is not None
+        check_engine("人岗匹配", app1["data"], "matchEngine")
 
         # 验证非法状态跃迁 SCREENED -> HIRED 被状态机拦截 (409 / code 40901)
         bad_trans = client.post(
@@ -189,7 +217,7 @@ def main() -> int:
             "jobTitle": new_job["title"],
             "companyId": 1,
             "candidateId": 2,
-            "candidateName": "林知远",
+            "candidateName": TEST_PROFILE,
             "maxRounds": 3
         }), "Create AI Interview")["data"]
         iv_id = iv["id"]
@@ -212,17 +240,22 @@ def main() -> int:
         }), "Interview Turn 3")
         assert t3["data"]["session"]["status"] == "COMPLETED"
         assert t3["data"]["session"]["overallScore"] is not None
+        for index, resp in enumerate((t0, t1, t2, t3)):
+            check_engine(f"面试轮次 {index}", resp["data"])
+        check_engine("面试报告", t3["data"]["session"], "scoreEngine")
+        if live:
+            assert t3["data"]["session"]["callbackEventId"] == f"interview-score-{iv_id}-r3"
 
-        assert_ok(client.post(f"/api/applications/{app_id}/transition", headers=hr_headers, json={"targetStatus": "EVALUATED", "remark": "AI面试评估报告已生成"}), "Transition EVALUATED")
+        assert_ok(client.post(f"/api/applications/{app_id}/transition", headers=cand_headers, json={"targetStatus": "EVALUATED", "remark": "AI面试评估报告已生成"}), "Transition EVALUATED")
         offer = assert_ok(client.post("/api/offers", headers=hr_headers, json={
             "applicationId": app_id,
             "interviewId": iv_id,
             "jobId": new_job["id"],
             "jobTitle": new_job["title"],
             "companyId": 1,
-            "companyName": "星云智创科技有限公司",
+            "companyName": TEST_COMPANY,
             "candidateId": 2,
-            "candidateName": "林知远",
+            "candidateName": TEST_PROFILE,
             "salaryMonthlyK": 36,
             "monthsPerYear": 15
         }), "Send Offer")["data"]
@@ -235,13 +268,22 @@ def main() -> int:
         # 8. Agent #6 智能问答 + Agent #7 招聘漏斗预测 + BFF 三端聚合接口 + 招聘会与通知
         qa = assert_ok(client.post("/api/ai/qa/chat", headers=hr_headers, json={"role": "RECRUITER", "question": "AI面试评分怎么查看？"}), "Agent #6 QA")
         assert qa["data"]["answer"]
+        check_engine("问答", qa)
 
-        forecast = assert_ok(client.post("/api/analytics/ai-forecast", headers=hr_headers, json={"companyId": 1, "openHeadcount": 5}), "Agent #7 Forecast")
+        forecast = assert_ok(client.post("/api/analytics/ai-forecast", headers=hr_headers, json={
+            "companyId": 1, "companyName": TEST_COMPANY, "openHeadcount": 5,
+            "funnel": {"jobViews": 500, "applicationsCount": 55, "screenedCount": 31,
+                       "interviewsCount": 20, "offersCount": 7, "hiredCount": 4},
+        }), "Agent #7 Forecast")
         assert forecast["data"]["data"]["predictedFillDays"] >= 5
+        check_engine("招聘预测", forecast["data"])
 
         bff_hr = assert_ok(client.get("/api/bff/recruiter/dashboard", headers=hr_headers), "BFF Recruiter")
         bff_cand = assert_ok(client.get("/api/bff/candidate/workspace", headers=cand_headers), "BFF Candidate")
         bff_admin = assert_ok(client.get("/api/bff/admin/overview", headers=admin_headers), "BFF Admin")
+        for role, response in (("招聘端", bff_hr), ("求职端", bff_cand), ("管理端", bff_admin)):
+            if response["data"].get("partial"):
+                raise AssertionError(f"{role}的聚合接口未加载完整数据")
         assert len(bff_hr["data"]["jobs"]) >= 3
         assert len(bff_cand["data"]["offers"]) >= 1
         assert bff_admin["data"]["aiHealth"]["status"] == "UP"
@@ -249,7 +291,8 @@ def main() -> int:
         ai_metrics = assert_ok(client.get("/api/ai/metrics"), "AI Metrics")
         if live:
             delta = {key: ai_metrics[key] - before[key] for key in (
-                "llmCalls", "fallbackCalls", "errorCalls", "embeddingCalls", "embeddingErrors", "embeddingFallbacks"
+                "llmCalls", "fallbackCalls", "errorCalls", "embeddingCalls", "embeddingErrors", "embeddingFallbacks",
+                "inputTokens", "outputTokens"
             )}
             print(f"百炼 {health['llmModel']} 本轮增量 {delta}")
             for agent in ("jd", "intent_search", "resume", "matching", "interview", "qa", "analytics"):
@@ -257,7 +300,10 @@ def main() -> int:
                 count = ai_metrics["agents"].get(key, {}).get("calls", 0) - before["agents"].get(key, {}).get("calls", 0)
                 if count < (4 if agent == "interview" else 1):
                     raise AssertionError(f"{key} 实际调用不足: {count}")
-            if (delta["llmCalls"] < 10 or delta["embeddingCalls"] < 1
+            if ai_metrics.get("lastResponseModel") != health["llmModel"]:
+                raise AssertionError(f"响应模型和配置不一致，响应模型为 {ai_metrics.get('lastResponseModel')}")
+            if (delta["llmCalls"] < 10 or delta["embeddingCalls"] < 2
+                    or min(delta["inputTokens"], delta["outputTokens"]) <= 0
                     or any(delta[k] for k in ("fallbackCalls", "errorCalls", "embeddingErrors", "embeddingFallbacks"))):
                 raise AssertionError("本轮存在降级、错误或缺失的模型调用")
         print(

@@ -79,6 +79,37 @@ class JobControllerTest {
     }
 
     @Test
+    void shouldKeepPlainCityAndSalarySearchesAndStillFilterUnknownKeywords() {
+        JobPostingRepository jobs = mock(JobPostingRepository.class);
+        when(jobs.findByStatusOrderByCreatedAtDesc("OPEN")).thenReturn(List.of(
+                buildJob(1L, 1L, "开发工程师", "北京", 25, 40, "OPEN"),
+                buildJob(2L, 1L, "研发实习生", "南京", 6, 10, "OPEN")));
+        JobController controller = createController(jobs);
+        assertEquals(1, controller.intentSearch("我想在南京找工作").data().get("total"));
+        var beijing = controller.intentSearch("北京月薪25K以上的工作").data();
+        assertEquals(1, beijing.get("total"));
+        Map<?, ?> intent = (Map<?, ?>) beijing.get("parsedIntent");
+        assertEquals("北京", intent.get("city"));
+        assertEquals(25, intent.get("salaryMin"));
+        assertEquals("java-local-fallback", intent.get("engine"));
+        assertEquals(1, controller.intentSearch("找一份30k以上的工作").data().get("total"));
+        assertEquals(0, controller.intentSearch("北京 外科医生").data().get("total"));
+        assertEquals(2, controller.intentSearch("星云智创").data().get("total"));
+    }
+
+    @Test
+    void shouldRejectInvalidJdInputsBeforeCallingTheModel() {
+        var controller = createController(mock(JobPostingRepository.class));
+        var hr = new MockHttpServletRequest();
+        hr.addHeader("X-User-Role", "RECRUITER");
+        for (Map<String, Object> payload : List.<Map<String, Object>>of(
+                Map.of("title", "  "), Map.of("title", "开发", "salaryMin", 0),
+                Map.of("title", "开发", "salaryMin", 40, "salaryMax", 20))) {
+            assertEquals(40001, assertThrows(BizException.class, () -> controller.aiGenerateJd(payload, hr)).getCode());
+        }
+    }
+
+    @Test
     void shouldEnforceRoleChecksOnAiGenerateAndCreateJob() {
         JobPostingRepository jobRepo = mock(JobPostingRepository.class);
         JobController controller = createController(jobRepo);

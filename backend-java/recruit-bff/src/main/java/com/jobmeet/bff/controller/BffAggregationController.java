@@ -14,8 +14,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
 
+import java.net.SocketTimeoutException;
 import java.time.Duration;
+import java.util.function.Supplier;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,19 +89,20 @@ public class BffAggregationController {
                 : (companyId != null ? companyId : (ctx.companyId() != null ? ctx.companyId() : 1L));
         Long uid = ctx.userId() != null ? ctx.userId() : 1L;
         Map<String, String> forwardHeaders = extractForwardHeaders(request);
+        var batch = new Batch();
 
         CompletableFuture<Object> jobsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(jobServiceUrl + "/api/jobs?companyId=" + cid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(jobServiceUrl + "/api/jobs?companyId=" + cid, forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> appsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(applicationServiceUrl + "/api/applications/company/" + cid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(applicationServiceUrl + "/api/applications/company/" + cid, forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> interviewsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(interviewServiceUrl + "/api/interviews?companyId=" + cid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(interviewServiceUrl + "/api/interviews?companyId=" + cid, forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> offersF = CompletableFuture.supplyAsync(
-                () -> safeGetData(interviewServiceUrl + "/api/offers?companyId=" + cid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(interviewServiceUrl + "/api/offers?companyId=" + cid, forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> funnelF = CompletableFuture.supplyAsync(
-                () -> safeGetData(analyticsServiceUrl + "/api/analytics/funnel?companyId=" + cid, forwardHeaders, Map.of()), ioExecutor);
+                () -> batch.data(analyticsServiceUrl + "/api/analytics/funnel?companyId=" + cid, forwardHeaders, Map.of()), ioExecutor);
         CompletableFuture<Object> notifsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(notificationServiceUrl + "/api/notifications?userId=" + uid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(notificationServiceUrl + "/api/notifications?userId=" + uid, forwardHeaders, List.of()), ioExecutor);
 
         CompletableFuture.allOf(jobsF, appsF, interviewsF, offersF, funnelF, notifsF).join();
 
@@ -115,6 +120,7 @@ public class BffAggregationController {
         result.put("offers", offers);
         result.put("funnel", reconciledFunnel);
         result.put("notifications", notifsF.join());
+        result.put("partial", batch.partial);
         return Result.ok(result);
     }
 
@@ -126,17 +132,18 @@ public class BffAggregationController {
         }
         Long uid = ctx.userId() != null ? ctx.userId() : 2L;
         Map<String, String> forwardHeaders = extractForwardHeaders(request);
+        var batch = new Batch();
 
         CompletableFuture<Object> resumesF = CompletableFuture.supplyAsync(
-                () -> safeGetData(resumeServiceUrl + "/api/resumes?userId=" + uid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(resumeServiceUrl + "/api/resumes?userId=" + uid, forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> appsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(applicationServiceUrl + "/api/applications/candidate/" + uid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(applicationServiceUrl + "/api/applications/candidate/" + uid, forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> interviewsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(interviewServiceUrl + "/api/interviews?candidateId=" + uid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(interviewServiceUrl + "/api/interviews?candidateId=" + uid, forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> offersF = CompletableFuture.supplyAsync(
-                () -> safeGetData(interviewServiceUrl + "/api/offers?candidateId=" + uid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(interviewServiceUrl + "/api/offers?candidateId=" + uid, forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> notifsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(notificationServiceUrl + "/api/notifications?userId=" + uid, forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(notificationServiceUrl + "/api/notifications?userId=" + uid, forwardHeaders, List.of()), ioExecutor);
 
         CompletableFuture.allOf(resumesF, appsF, interviewsF, offersF, notifsF).join();
 
@@ -147,6 +154,7 @@ public class BffAggregationController {
         result.put("interviews", interviewsF.join());
         result.put("offers", offersF.join());
         result.put("notifications", notifsF.join());
+        result.put("partial", batch.partial);
         return Result.ok(result);
     }
 
@@ -157,23 +165,24 @@ public class BffAggregationController {
             throw new BizException(40300, "仅平台管理员可访问全局总览");
         }
         Map<String, String> forwardHeaders = extractForwardHeaders(request);
+        var batch = new Batch();
 
         CompletableFuture<Object> companiesF = CompletableFuture.supplyAsync(
-                () -> safeGetData(companyServiceUrl + "/api/companies", forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(companyServiceUrl + "/api/companies", forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> jobsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(jobServiceUrl + "/api/jobs", forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(jobServiceUrl + "/api/jobs", forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> appsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(applicationServiceUrl + "/api/applications", forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(applicationServiceUrl + "/api/applications", forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> interviewsF = CompletableFuture.supplyAsync(
-                () -> safeGetData(interviewServiceUrl + "/api/interviews", forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(interviewServiceUrl + "/api/interviews", forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> offersF = CompletableFuture.supplyAsync(
-                () -> safeGetData(interviewServiceUrl + "/api/offers", forwardHeaders, List.of()), ioExecutor);
+                () -> batch.data(interviewServiceUrl + "/api/offers", forwardHeaders, List.of()), ioExecutor);
         CompletableFuture<Object> funnelF = CompletableFuture.supplyAsync(
-                () -> safeGetData(analyticsServiceUrl + "/api/analytics/funnel?companyId=0", forwardHeaders, Map.of()), ioExecutor);
+                () -> batch.data(analyticsServiceUrl + "/api/analytics/funnel?companyId=0", forwardHeaders, Map.of()), ioExecutor);
         CompletableFuture<Object> aiHealthF = CompletableFuture.supplyAsync(
-                () -> safeGetRaw(aiServiceUrl + "/api/v1/health", Map.of("status", "DEGRADED")), ioExecutor);
+                () -> batch.raw(aiServiceUrl + "/api/v1/health", Map.of("status", "DEGRADED")), ioExecutor);
         CompletableFuture<Object> aiMetricsF = CompletableFuture.supplyAsync(
-                () -> safeGetRaw(aiServiceUrl + "/api/v1/metrics", Map.of()), ioExecutor);
+                () -> batch.raw(aiServiceUrl + "/api/v1/metrics", Map.of()), ioExecutor);
 
         CompletableFuture.allOf(companiesF, jobsF, appsF, interviewsF, offersF, funnelF, aiHealthF, aiMetricsF).join();
 
@@ -189,6 +198,7 @@ public class BffAggregationController {
         result.put("funnel", reconciledFunnel);
         result.put("aiHealth", aiHealthF.join());
         result.put("aiMetrics", aiMetrics);
+        result.put("partial", batch.partial);
         return Result.ok(result);
     }
 
@@ -310,32 +320,42 @@ public class BffAggregationController {
         return headers;
     }
 
-    private Object safeGetData(String url, Map<String, String> forwardHeaders, Object fallback) {
+    // 只重试一次超时的聚合 GET。连接拒绝或业务错误直接走局部降级。
+    static <T> T readWithRetry(Supplier<T> get) {
         try {
-            Map<String, Object> body = restClient.get()
-                    .uri(url)
-                    .headers(h -> forwardHeaders.forEach(h::set))
-                    .retrieve()
-                    .body(new ParameterizedTypeReference<>() {});
-            if (body != null && body.get("data") != null) {
-                return body.get("data");
-            }
-            return fallback;
-        } catch (Exception ex) {
-            log.warn("BFF downstream GET {} degraded to fallback: {}", url, ex.getMessage());
-            return fallback;
+            return get.get();
+        } catch (ResourceAccessException ex) {
+            if (!(ex.getCause() instanceof SocketTimeoutException)) throw ex;
+            return get.get();
         }
     }
 
-    private Object safeGetRaw(String url, Object fallback) {
-        try {
-            Map<String, Object> body = restClient.get()
-                    .uri(url)
-                    .retrieve()
-                    .body(new ParameterizedTypeReference<>() {});
-            return body != null ? body : fallback;
-        } catch (Exception ex) {
-            log.warn("BFF downstream raw GET {} degraded to fallback: {}", url, ex.getMessage());
+    private final class Batch {
+        private volatile boolean partial;
+
+        Object data(String url, Map<String, String> headers, Object fallback) {
+            return fetch(url, headers, fallback, true);
+        }
+
+        Object raw(String url, Object fallback) {
+            return fetch(url, Map.of(), fallback, false);
+        }
+
+        private Object fetch(String url, Map<String, String> headers, Object fallback, boolean unwrap) {
+            try {
+                Map<String, Object> body = readWithRetry(() -> restClient.get()
+                        .uri(url)
+                        .headers(h -> headers.forEach(h::set))
+                        .retrieve()
+                        .body(new ParameterizedTypeReference<Map<String, Object>>() {}));
+                if (body != null) {
+                    Object value = unwrap ? body.get("data") : body;
+                    if (value != null) return value;
+                }
+            } catch (RestClientException ex) {
+                log.warn("BFF downstream GET {} unavailable: {}", url, ex.getClass().getSimpleName());
+            }
+            partial = true;
             return fallback;
         }
     }

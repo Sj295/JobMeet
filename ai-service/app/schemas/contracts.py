@@ -1,5 +1,8 @@
-from typing import Any, Literal
-from pydantic import BaseModel, Field, model_validator
+from typing import Annotated, Any, Literal
+
+from pydantic import BaseModel, Field, StringConstraints, model_validator
+
+NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class AgentEnvelope(BaseModel):
@@ -40,8 +43,8 @@ class JobPersona(BaseModel):
 
 class JDGeneratedBody(BaseModel):
     title: str
-    description: str
-    requirements: str
+    description: str = Field(min_length=1)
+    requirements: str = Field(min_length=1)
     skills: list[str]
     persona: JobPersona
     complianceNotes: list[str] = Field(default_factory=list)
@@ -53,7 +56,7 @@ class JDGenerateResponse(AgentEnvelope):
 
 # ---------- 2. 意图识别与搜索 Agent ----------
 class IntentSearchRequest(BaseModel):
-    query: str = Field(..., min_length=1)
+    query: NonBlank
     candidateSkills: list[str] = Field(default_factory=list)
     topK: int = Field(default=10, ge=1, le=50)
 
@@ -77,8 +80,9 @@ class IntentSearchResponse(AgentEnvelope):
 
 # ---------- 3. 简历解析与诊断 Agent ----------
 class ResumeParseRequest(BaseModel):
-    rawText: str = Field(..., min_length=5)
+    rawText: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5)]
     targetRole: str = "AI应用与智能体开发工程师"
+    jobDescription: str = Field(default="", max_length=4000)
 
 
 class ResumeDiagnosis(BaseModel):
@@ -110,7 +114,7 @@ class MatchEvaluateRequest(BaseModel):
     applicationId: int | None = None
     eventId: str | None = None
     callbackUrl: str | None = None
-    jobTitle: str
+    jobTitle: NonBlank
     jobCity: str = "北京"
     jobExperience: str = "3-5年"
     jobEducation: str = "本科"
@@ -154,7 +158,7 @@ class InterviewMessage(BaseModel):
 class InterviewTurnRequest(BaseModel):
     interviewId: int
     applicationId: int | None = None
-    jobTitle: str
+    jobTitle: NonBlank
     jobSkills: list[str] = Field(default_factory=list)
     candidateName: str = "候选人"
     resumeSummary: str = ""
@@ -195,10 +199,16 @@ class InterviewTurnResponse(AgentEnvelope):
 
 
 # ---------- 6. 招聘智能问答 Agent ----------
+class QAHistoryItem(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=1500)
+
+
 class QARequest(BaseModel):
     role: Literal["CANDIDATE", "RECRUITER", "ADMIN"] = "CANDIDATE"
-    question: str = Field(..., min_length=1)
+    question: NonBlank
     context: dict[str, Any] = Field(default_factory=dict)
+    history: list[QAHistoryItem] = Field(default_factory=list, max_length=6)
 
 
 class QAData(BaseModel):

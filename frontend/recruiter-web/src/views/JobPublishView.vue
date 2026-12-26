@@ -123,20 +123,22 @@ const parsedSkills = computed(() =>
 const personaWeights = computed(() => {
   if (!form.persona) return []
   return [
-    { label: '核心技能权重', pct: Math.round((form.persona.skillWeight || 0.5) * 100) },
-    { label: '项目经验权重', pct: Math.round((form.persona.experienceWeight || 0.25) * 100) },
-    { label: '学历背景权重', pct: Math.round((form.persona.educationWeight || 0.15) * 100) },
-    { label: '行业领域权重', pct: Math.round((form.persona.domainWeight || 0.1) * 100) }
+    { label: '核心技能权重', pct: Math.round((form.persona.skillWeight ?? 0.5) * 100) },
+    { label: '项目经验权重', pct: Math.round((form.persona.experienceWeight ?? 0.25) * 100) },
+    { label: '学历背景权重', pct: Math.round((form.persona.educationWeight ?? 0.15) * 100) },
+    { label: '行业领域权重', pct: Math.round((form.persona.domainWeight ?? 0.1) * 100) }
   ]
 })
 
 async function handleAiGenerate() {
+  if (generating.value) return
   if (form.title.trim().length < 2) {
     store.showToast('请先填写至少 2 个字的职位名称', 'warning')
     return
   }
-  if (form.salaryMin <= 0 || form.salaryMax < form.salaryMin) {
-    store.showToast('薪资上限必须大于等于下限且为正数', 'warning')
+  if (!Number.isInteger(form.salaryMin) || !Number.isInteger(form.salaryMax)
+    || form.salaryMin <= 0 || form.salaryMax < form.salaryMin) {
+    store.showToast('薪资请填写正整数，上限不能低于下限', 'warning')
     return
   }
   generating.value = true

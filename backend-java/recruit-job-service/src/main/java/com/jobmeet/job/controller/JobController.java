@@ -16,6 +16,7 @@ import jakarta.validation.constraints.NotBlank;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
@@ -27,6 +28,7 @@ public class JobController {
     private final JobPostingRepository jobRepository;
     private final IntentDictionaryRepository dictRepository;
     private final PythonAiClient aiClient;
+    private final PythonAiClient dictClient;
     private final ObjectMapper objectMapper;
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final boolean kafkaEnabled;
@@ -43,7 +45,8 @@ public class JobController {
         this.dictRepository = dictRepository;
         this.objectMapper = objectMapper;
         this.kafkaTemplate = kafkaTemplateProvider.getIfAvailable();
-        this.aiClient = new PythonAiClient(aiUrl, 35000);
+        this.aiClient = new PythonAiClient(aiUrl, 40000);
+        this.dictClient = new PythonAiClient(aiUrl, 5000);
         this.kafkaEnabled = kafkaEnabled;
     }
 
@@ -116,9 +119,12 @@ public class JobController {
         JobPosting job = jobRepository.findById(id)
                 .filter(j -> "OPEN".equalsIgnoreCase(j.getStatus()))
                 .orElseThrow(() -> new BizException(40400, "职位不存在或已下线: " + id));
-        job.setViewCount((job.getViewCount() == null ? 0 : job.getViewCount()) + 1);
-        jobRepository.save(job);
-        return Result.ok(job);
+        return Result.ok(countView(job));
+    }
+
+    private JobPosting countView(JobPosting job) {
+        jobRepository.countView(job.getId());
+        return jobRepository.findById(job.getId()).orElseThrow(() -> new BizException(40400, "职位已删除"));
     }
 
     @GetMapping("/api/jobs/{id}")
@@ -137,11 +143,7 @@ public class JobController {
                 && (ctx.companyId() == null || !ctx.companyId().equals(job.getCompanyId()))) {
             throw new BizException(40300, "无权查看其他企业未公开职位");
         }
-        if (!noView) {
-            job.setViewCount((job.getViewCount() == null ? 0 : job.getViewCount()) + 1);
-            jobRepository.save(job);
-        }
-        return Result.ok(job);
+        return Result.ok(noView ? job : countView(job));
     }
 
     @PostMapping("/api/jobs")
@@ -248,12 +250,19 @@ public class JobController {
         if (ctx.isCandidate()) {
             throw new BizException(40300, "求职者无权调用 JD 生成接口");
         }
+        if (!(req.get("title") instanceof String name) || name.trim().length() < 2) {
+            throw new BizException(40001, "职位名称至少需要两个字");
+        }
+        int min = salaryForJd(req.getOrDefault("salaryMin", 20));
+        int max = salaryForJd(req.getOrDefault("salaryMax", 35));
+        if (min > max) {
+            throw new BizException(40001, "薪资上限不能低于下限");
+        }
         Optional<Map<String, Object>> aiResp = aiClient.post("/api/v1/jd/generate", req);
         if (aiResp.isPresent()) {
             return Result.ok(aiResp.get());
         }
-        String title = req.get("title") != null && !String.valueOf(req.get("title")).isBlank()
-                ? String.valueOf(req.get("title")).trim() : "AI 应用开发工程师";
+        String title = name.trim();
         String city = req.get("city") != null && !String.valueOf(req.get("city")).isBlank()
                 ? String.valueOf(req.get("city")).trim() : "北京";
         String exp = req.get("experienceYears") != null && !String.valueOf(req.get("experienceYears")).isBlank()
@@ -292,6 +301,16 @@ public class JobController {
         return Result.ok("AI服务暂不可达，已启用Java本地兜底", wrapped);
     }
 
+    private static int salaryForJd(Object value) {
+        try {
+            int salary = Integer.parseInt(String.valueOf(value).trim());
+            if (salary > 0) return salary;
+        } catch (NumberFormatException ignored) {
+            // 与 AI 服务的正整数校验一致，避免无效参数触发本地降级。
+        }
+        throw new BizException(40001, "薪资必须为正整数，单位为千元");
+    }
+
     /**
      * 意图搜索：调用 Python 智能体 2（意图分类 + Redis 词典 + 向量化），结合结构化过滤与相关性打分排序。
      */
@@ -304,6 +323,8 @@ public class JobController {
             if (aiResp.isPresent() && aiResp.get().get("data") instanceof Map<?, ?> dataMap) {
                 dataMap.forEach((k, v) -> intent.put(String.valueOf(k), v));
                 intent.put("engine", aiResp.get().get("engine"));
+            } else {
+                intent.put("engine", "java-local-fallback");
             }
         }
 
@@ -347,6 +368,11 @@ public class JobController {
         final Integer salaryMax = rawSalaryMax == null
                 ? null
                 : (rawSalaryMax >= 1000 ? Integer.valueOf(rawSalaryMax / 1000) : rawSalaryMax);
+        if (!trimmedQuery.isBlank()) {
+            intent.put("city", targetCity);
+            intent.put("salaryMin", salaryMin);
+            intent.put("salaryMax", salaryMax);
+        }
         List<String> targetSkills = new ArrayList<>();
         if (intent.get("skills") instanceof List<?> rawSkills) {
             for (Object s : rawSkills) {
@@ -375,10 +401,11 @@ public class JobController {
                 .replaceAll("\\d+(?:\\.\\d+)?\\s*[kK千万]?\\s*[-~到至]\\s*\\d+(?:\\.\\d+)?\\s*[kK千万]?", " ")
                 .replaceAll("\\d+(?:\\.\\d+)?\\s*[kK千万]\\s*(?:以上|以下|以内|封顶|及以下|起|左右|\\+)?", " ")
                 .replaceAll("\\d+(?:\\.\\d+)?\\s*(?:[-~到至]\\s*\\d+(?:\\.\\d+)?)?\\s*年(?:以上|以下|以内|左右|经验|工作经验)?", " ")
-                .replaceAll("(高薪|急聘|急招|附近|不限|全国|岗位|职位|工作)", " ");
+                .replaceAll("(高薪|急聘|急招|附近|不限|全国|岗位|职位|工作|月薪|薪资|工资|待遇)", " ")
+                .replaceAll("(我想要?|我希望|想在|帮我|请问|请帮忙|找一[份个]|推荐|有没有|有哪些|求职|招聘|搜索)", " ");
         List<String> rawTokens = residualQuery.isBlank()
                 ? List.of()
-                : Arrays.stream(residualQuery.split("[\\s,，、/+]+"))
+                : Arrays.stream(residualQuery.split("[\\s,，。？！?!、/]+|(?<=[a-z0-9])\\+(?=[a-z0-9])"))
                 .map(String::trim)
                 .filter(tok -> tok.length() >= 2)
                 .filter(tok -> !tok.matches("^\\d+(\\.\\d+)?$"))
@@ -386,6 +413,7 @@ public class JobController {
 
         List<JobPosting> openJobs = jobRepository.findByStatusOrderByCreatedAtDesc("OPEN");
         String qLower = trimmedQuery.toLowerCase();
+        boolean hasSemanticTerms = !targetSkills.isEmpty() || !targetRoles.isEmpty() || !rawTokens.isEmpty();
 
         List<Map<String, Object>> ranked = openJobs.stream()
                 .map(job -> {
@@ -397,6 +425,7 @@ public class JobController {
                     ).toLowerCase();
                     String searchable = (
                             titleAndSkills + " " +
+                            Objects.toString(job.getCompanyName(), "") + " " +
                             Objects.toString(job.getCity(), "") + " " +
                             Objects.toString(job.getExperienceYears(), "") + " " +
                             Objects.toString(job.getDescription(), "") + " " +
@@ -459,8 +488,6 @@ public class JobController {
                     if (targetCity != null && (job.getCity() == null || !job.getCity().contains(targetCity))) return false;
                     if (salaryMin != null && (job.getSalaryMax() == null || job.getSalaryMax() < salaryMin)) return false;
                     if (salaryMax != null && (job.getSalaryMin() == null || job.getSalaryMin() > salaryMax)) return false;
-                    boolean hasSemanticTerms = !targetSkills.isEmpty() || !targetRoles.isEmpty()
-                            || rawTokens.stream().anyMatch(tok -> targetCity == null || !tok.equals(targetCity.toLowerCase()));
                     if (hasSemanticTerms && !Boolean.TRUE.equals(item.get("_textMatched"))) {
                         return false;
                     }
@@ -494,12 +521,15 @@ public class JobController {
             throw new BizException(40300, "无权操作其他企业的职位");
         }
         String rawStatus = body != null ? body.get("status") : null;
-        String status = (rawStatus != null && !rawStatus.isBlank() ? rawStatus : "CLOSED").trim().toUpperCase();
+        String status = Objects.toString(rawStatus, "").trim().toUpperCase();
         if (!List.of("OPEN", "CLOSED").contains(status)) {
             throw new BizException(40001, "企业端仅支持在 OPEN 与 CLOSED 之间切换状态");
         }
         if ("REJECTED".equalsIgnoreCase(job.getStatus()) && !ctx.isAdmin()) {
             throw new BizException(40300, "已被风控驳回的职位需平台审核后方可上架");
+        }
+        if ("PENDING_AUDIT".equals(job.getStatus()) && !ctx.isAdmin()) {
+            throw new BizException(40300, "职位正在审核，暂不能变更上架状态");
         }
         job.setStatus(status);
         job.setUpdatedAt(LocalDateTime.now());
@@ -521,7 +551,7 @@ public class JobController {
         JobPosting job = jobRepository.findById(id)
                 .orElseThrow(() -> new BizException(40400, "职位不存在: " + id));
         String rawStatus = body != null ? body.get("status") : null;
-        String status = (rawStatus != null && !rawStatus.isBlank() ? rawStatus : "OPEN").trim().toUpperCase();
+        String status = Objects.toString(rawStatus, "").trim().toUpperCase();
         if (!List.of("DRAFT", "PENDING_AUDIT", "OPEN", "CLOSED", "REJECTED").contains(status)) {
             throw new BizException("无效职位状态: " + status);
         }
@@ -539,6 +569,7 @@ public class JobController {
     }
 
     @PostMapping("/api/dict")
+    @Transactional
     public Result<IntentDictionary> upsertDictionary(
             @Valid @RequestBody DictUpsertRequest req,
             HttpServletRequest request
@@ -556,22 +587,29 @@ public class JobController {
                 .orElseGet(IntentDictionary::new);
         entity.setDictType(type);
         entity.setCanonicalTerm(term);
-        entity.setSynonymsJson(objectMapper.writeValueAsString(req.synonyms() != null ? req.synonyms() : List.of()));
-        entity.setWeight(req.weight() != null && req.weight() > 0 ? req.weight() : 1.0);
+        List<String> synonyms = req.synonyms() == null ? List.of() : req.synonyms().stream()
+                .filter(Objects::nonNull).map(String::trim).filter(s -> !s.isEmpty()).distinct().toList();
+        if (req.weight() != null && (!Double.isFinite(req.weight()) || req.weight() <= 0)) {
+            throw new BizException(40001, "词典权重必须为正数");
+        }
+        entity.setSynonymsJson(objectMapper.writeValueAsString(synonyms));
+        entity.setWeight(req.weight() == null ? 1.0 : req.weight());
         entity.setEnabled(1);
         entity.setUpdatedAt(LocalDateTime.now());
-        IntentDictionary saved = dictRepository.save(entity);
+        IntentDictionary saved = dictRepository.saveAndFlush(entity);
 
         // 同步刷新 Python AI 服务的 Redis 意图词典
-        aiClient.post("/api/v1/dict", Map.of(
+        var sync = dictClient.post("/api/v1/dict", Map.of(
                 "dictType", type,
                 "canonicalTerm", term,
-                "synonyms", req.synonyms() != null ? req.synonyms() : List.of()
-        ));
-        return Result.ok("意图词典已更新并同步至 AI 词典缓存", saved);
+                "synonyms", synonyms
+        )).orElseThrow(() -> new BizException(50301, "搜索服务不可用，词典修改未保存，请稍后重试"));
+        saved.setSyncedRedis(Boolean.TRUE.equals(sync.get("syncedRedis")));
+        return Result.ok("意图词典已更新", saved);
     }
 
     @DeleteMapping("/api/dict/{id}")
+    @Transactional
     public Result<Void> deleteDictionary(@PathVariable Long id, HttpServletRequest request) {
         UserContext ctx = UserContext.fromRequest(request);
         if (!ctx.isAdmin()) {
@@ -580,10 +618,11 @@ public class JobController {
         IntentDictionary entity = dictRepository.findById(id)
                 .orElseThrow(() -> new BizException(40400, "词典词条不存在: " + id));
         dictRepository.delete(entity);
-        aiClient.post("/api/v1/dict/delete", Map.of(
+        dictRepository.flush();
+        dictClient.post("/api/v1/dict/delete", Map.of(
                 "dictType", entity.getDictType(),
                 "canonicalTerm", entity.getCanonicalTerm()
-        ));
+        )).orElseThrow(() -> new BizException(50301, "搜索服务不可用，词条未删除，请稍后重试"));
         return Result.ok("词典词条已删除", null);
     }
 

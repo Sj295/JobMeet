@@ -213,7 +213,7 @@ async function handleSave() {
           </div>
           <div class="tree-stat-row">
             <span class="text-muted">Redis 同步状态</span>
-            <span class="tag tag-success">{{ store.lastDictSyncedAt.value ? `已同步 ${store.lastDictSyncedAt.value}` : '实时热同步' }}</span>
+            <span class="tag" :class="store.lastDictSyncedAt.value ? 'tag-success' : 'tag-info'">{{ store.lastDictSyncedAt.value ? `已同步 ${store.lastDictSyncedAt.value}` : '暂无同步记录' }}</span>
           </div>
         </div>
       </aside>

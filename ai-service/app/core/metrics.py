@@ -10,6 +10,9 @@ class AgentMetricsStore:
     llm_calls: int = 0
     fallback_calls: int = 0
     error_calls: int = 0
+    last_response_model: str | None = None
+    input_tokens: int = 0
+    output_tokens: int = 0
     embedding_calls: int = 0
     embedding_fallbacks: int = 0
     embedding_errors: int = 0
@@ -36,6 +39,13 @@ class AgentMetricsStore:
         with self._lock:
             self.error_calls += 1
 
+    def record_model_response(self, model: str | None, usage: dict) -> None:
+        """只保留服务商返回的模型名和用量。格式校验失败的响应也可能产生用量。"""
+        with self._lock:
+            self.last_response_model = model
+            self.input_tokens += usage.get("input_tokens") or 0
+            self.output_tokens += usage.get("output_tokens") or 0
+
     def record_embedding(self, engine: str, error: bool = False) -> None:
         with self._lock:
             self.embedding_calls += 1
@@ -52,6 +62,9 @@ class AgentMetricsStore:
                 "llmCalls": self.llm_calls,
                 "fallbackCalls": self.fallback_calls,
                 "errorCalls": self.error_calls,
+                "lastResponseModel": self.last_response_model,
+                "inputTokens": self.input_tokens,
+                "outputTokens": self.output_tokens,
                 "embeddingCalls": self.embedding_calls,
                 "embeddingFallbacks": self.embedding_fallbacks,
                 "embeddingErrors": self.embedding_errors,

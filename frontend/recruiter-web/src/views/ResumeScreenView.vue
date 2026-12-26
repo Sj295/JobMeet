@@ -325,7 +325,9 @@ async function handleReject() {
       <!-- Right 320px: AI Resume Analysis & HR Notes -->
       <aside class="card col-ai">
         <div class="ai-head">
-          <span class="section-title" style="font-size: 14.5px;">AI 简历分析</span>
+          <span class="section-title" style="font-size: 14.5px;">
+            {{ currentApp?.matchEngine === 'llm' ? '大模型匹配分析' : currentApp?.matchEngine?.includes('fallback') ? '规则匹配分析' : '简历分析' }}
+          </span>
           <span v-if="currentApp?.matchScore != null" class="tag tag-primary td-num">
             匹配度 {{ formatScore(currentApp.matchScore) }} 分
           </span>

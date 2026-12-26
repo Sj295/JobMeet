@@ -32,6 +32,7 @@ public class GlobalExceptionHandler {
             case 40300 -> HttpStatus.FORBIDDEN;
             case 40400 -> HttpStatus.NOT_FOUND;
             case 40901, 40902 -> HttpStatus.CONFLICT;
+            case 50301 -> HttpStatus.SERVICE_UNAVAILABLE;
             default -> HttpStatus.BAD_REQUEST;
         };
         return ResponseEntity.status(status).body(Result.fail(ex.getCode(), ex.getMessage()));

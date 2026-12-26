@@ -25,6 +25,11 @@ public class IntentDictionary {
     @Column(nullable = false)
     private Integer enabled = 1;
 
+    @Transient
+    private Boolean syncedRedis;
+    public Boolean getSyncedRedis() { return syncedRedis; }
+    public void setSyncedRedis(Boolean value) { syncedRedis = value; }
+
     @Column(name = "updated_at")
     private LocalDateTime updatedAt = LocalDateTime.now();
 

@@ -429,12 +429,22 @@ export function useAdminStore() {
       const list = Array.isArray(regs) ? regs : []
       fairRegistrationsMap[fairId] = list
       fairCountsMap[fairId] = {
-        companyCount: list.filter((r) => r.participantType === 'COMPANY').length,
+        companyCount: list.filter((r) => r.participantType === 'COMPANY' && r.reviewStatus !== 'REJECTED').length,
         candidateCount: list.filter((r) => r.participantType === 'CANDIDATE').length
       }
+      return true
     } catch {
-      fairRegistrationsMap[fairId] = fairRegistrationsMap[fairId] || []
+      showToast('报名名单加载失败，请刷新后重试', 'warning')
+      return false
     }
+  }
+
+  async function reviewRegistration(fairId: number, id: number, status: 'APPROVED' | 'REJECTED') {
+    const reg = await unwrap<JobFairRegistration>(http.post(`/jobfairs/${fairId}/registrations/${id}/review`, { status }))
+    appendLog({ module: '招聘会管理', action: '审核参展申请', target: reg.participantName,
+      result: 'SUCCESS', detail: reg.boothNo ? `通过，展位 ${reg.boothNo}` : '已驳回' })
+    await loadJobFairRegistrations(fairId)
+    showToast(reg.boothNo ? `已通过，展位 ${reg.boothNo}` : '参展申请已驳回', 'success')
   }
 
   async function loadPlatformUsers() {
@@ -453,6 +463,7 @@ export function useAdminStore() {
     const errors: string[] = []
     try {
       const ov = await unwrap<any>(http.get('/bff/admin/overview'))
+      if (ov.partial) showToast('部分运营数据暂未加载，请稍后刷新', 'warning')
       companies.value = Array.isArray(ov.companies) ? ov.companies : []
       jobs.value = Array.isArray(ov.jobs) ? ov.jobs : []
       platformFunnel.value = ov.funnel?.totals ? { ...emptyFunnel(), ...ov.funnel.totals } : emptyFunnel()
@@ -460,6 +471,7 @@ export function useAdminStore() {
       aiHealth.value = ov.aiHealth ? { ...emptyAiHealth(), ...ov.aiHealth } : emptyAiHealth()
       aiMetrics.value = ov.aiMetrics ? { ...emptyAiMetrics(), ...ov.aiMetrics } : emptyAiMetrics()
     } catch (e: any) {
+      aiHealth.value = emptyAiHealth()
       errors.push(`总览(${e.message})`)
     }
 
@@ -525,6 +537,7 @@ export function useAdminStore() {
       lastRefreshedAt.value = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
       return true
     } catch (e: any) {
+      aiHealth.value = emptyAiHealth()
       showToast(`刷新智能体状态失败：${e.message}`, 'error')
       return false
     }
@@ -619,16 +632,16 @@ export function useAdminStore() {
     }
     const now = new Date()
     const pad = (n: number) => String(n).padStart(2, '0')
-    lastDictSyncedAt.value = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+    lastDictSyncedAt.value = saved.syncedRedis ? `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}` : ''
     const typeNameMap: Record<string, string> = { SKILL: '技能词典', CITY: '城市词典', ROLE: '岗位词典', BENEFIT: '福利词典' }
     appendLog({
       module: '意图词典',
       action: idx >= 0 ? '更新词条' : '新增词条',
       target: `${saved.canonicalTerm}（${typeNameMap[saved.dictType] || saved.dictType}）`,
       result: 'SUCCESS',
-      detail: `同义词 ${payload.synonyms.length} 个，权重 ${saved.weight}，已实时同步至 Redis`
+      detail: `同义词 ${payload.synonyms.length} 个，权重 ${saved.weight}，${saved.syncedRedis ? 'Redis 已同步' : '仅更新 AI 内存词典'}`
     })
-    showToast(`词条「${saved.canonicalTerm}」已保存并实时同步`, 'success')
+    showToast(saved.syncedRedis ? `词条「${saved.canonicalTerm}」已保存并实时同步` : '已保存，Redis 尚未同步', saved.syncedRedis ? 'success' : 'warning')
     return saved
   }
 
@@ -751,10 +764,18 @@ export function useAdminStore() {
     status?: 'UPCOMING' | 'LIVE' | 'ENDED'
   }) {
     const theme = form.tags.length ? form.tags.join(' · ') : '重点人才专场'
+    const policy = {
+      address: form.address.trim(),
+      registrationDeadline: form.registrationDeadline || '',
+      companyLimit: form.companyLimit,
+      candidateLimit: form.candidateLimit,
+      needAudit: form.needAudit
+    }
     // Editing an existing published job fair -> persist to backend PUT /api/jobfairs/{id}
     if (form.editingFairId && form.editingFairId > 0) {
       const updated = await unwrap<JobFair>(
         http.put(`/jobfairs/${form.editingFairId}`, {
+          ...policy,
           title: form.title.trim(),
           theme,
           city: form.city.trim() || (form.mode === 'ONLINE' ? '线上专场' : '北京'),
@@ -797,6 +818,7 @@ export function useAdminStore() {
 
     const saved = await unwrap<JobFair>(
       http.post('/jobfairs', {
+        ...policy,
         title: form.title.trim(),
         theme,
         city: form.city.trim() || (form.mode === 'ONLINE' ? '线上专场' : '北京'),
@@ -872,7 +894,7 @@ export function useAdminStore() {
       await unwrap(http.post(`/notifications/${notif.id}/read`))
       notif.isRead = 1
     } catch {
-      notif.isRead = 1
+      showToast('标记已读失败，请稍后重试', 'warning')
     }
   }
 
@@ -882,9 +904,10 @@ export function useAdminStore() {
     try {
       await unwrap(http.post('/notifications/read-all'))
     } catch {
-      await Promise.allSettled(unread.map((n) => http.post(`/notifications/${n.id}/read`)))
+      showToast('批量标记失败，请稍后重试', 'warning')
+      return
     }
-    notifications.value.forEach((n) => (n.isRead = 1))
+    unread.forEach((n) => (n.isRead = 1))
     showToast('已将全部站内通知标为已读', 'success')
   }
 
@@ -908,11 +931,11 @@ export function useAdminStore() {
         status: meta.statusOverride || f.status,
         coverDataUrl: meta.coverDataUrl,
         tags: parsedTags,
-        address: meta.address || '',
-        registrationDeadline: meta.registrationDeadline || '',
-        companyLimit: meta.companyLimit ?? 50,
-        candidateLimit: meta.candidateLimit ?? 2000,
-        needAudit: meta.needAudit ?? true,
+        address: f.address ?? meta.address ?? '',
+        registrationDeadline: f.registrationDeadline ?? '',
+        companyLimit: f.companyLimit ?? 50,
+        candidateLimit: f.candidateLimit ?? 2000,
+        needAudit: f.needAudit ?? false,
         companyCount,
         candidateCount,
         registrations: regs,
@@ -947,6 +970,19 @@ export function useAdminStore() {
   })
 
   // Computed operational badges
+  const aiStatus = computed(() => {
+    const health = aiHealth.value
+    if (health.status !== 'UP') return { tone: 'danger', label: '服务状态异常' }
+    if (health.lastLlmError) return { tone: 'warning', label: '最近模型调用失败' }
+    if (health.lastEmbeddingError) return { tone: 'warning', label: '向量服务降级' }
+    if (health.mode !== 'llm') return { tone: 'warning', label: '规则兜底模式' }
+    if (!aiMetrics.value.llmCalls) return { tone: 'info', label: '等待首次模型响应' }
+    return { tone: 'success', label: '大模型已响应' }
+  })
+  const modelRate = computed(() => {
+    const m = aiMetrics.value
+    return m.totalCalls ? ((m.llmCalls / m.totalCalls) * 100).toFixed(1) : '—'
+  })
   const pendingCompaniesCount = computed(() => companies.value.filter((c) => c.auditStatus === 'PENDING').length)
   const flaggedOrPendingJobsCount = computed(() =>
     jobs.value.filter((j) => j.status === 'PENDING_AUDIT' || scanJobCompliance(j).level !== 'OK').length
@@ -955,6 +991,7 @@ export function useAdminStore() {
     const ratePct = (aiMetrics.value.fallbackRate || 0) * 100
     let count = 0
     if (aiHealth.value.lastLlmError) count += 1
+    if (aiHealth.value.lastEmbeddingError) count += 1
     if (aiMetrics.value.fallbackCalls > 0 && ratePct >= settings.value.fallbackAlertThreshold) count += 1
     return count
   })
@@ -1019,7 +1056,7 @@ export function useAdminStore() {
             ? '排查智能体模型调用异常与降级告警'
             : '当前智能服务以本地规则兜底模式运行',
         detail:
-          aiHealth.value.lastLlmError ||
+          aiHealth.value.lastLlmError || aiHealth.value.lastEmbeddingError ||
           `规则兜底占比 ${((aiMetrics.value.fallbackRate || 0) * 100).toFixed(1)}%（阈值 ${settings.value.fallbackAlertThreshold}%）`,
         time: lastRefreshedAt.value || '刚刚',
         targetMenu: 'ai-degradation',
@@ -1104,6 +1141,8 @@ export function useAdminStore() {
     dictTerms,
     aiHealth,
     aiMetrics,
+    aiStatus,
+    modelRate,
     jobfairs,
     notifications,
     settings,
@@ -1126,6 +1165,7 @@ export function useAdminStore() {
     refreshAiOnly,
     loadPlatformUsers,
     loadJobFairRegistrations,
+    reviewRegistration,
     auditCompany,
     auditJob,
     saveDictTerm,

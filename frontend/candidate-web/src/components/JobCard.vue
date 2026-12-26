@@ -94,7 +94,7 @@ async function handleApply() {
 
     <!-- Row 5: Restrained Text-only AI Match Line (No progress bar or rings) -->
     <div class="jc-ai-line">
-      <span class="ai-tag">AI 匹配分析</span>
+      <span class="ai-tag">{{ match.basisLabel }}</span>
       <template v-if="match.score > 0">
         <strong class="ai-score td-num">匹配度 {{ match.score }}%</strong>
         <span class="ai-reason">{{ match.reason }}</span>

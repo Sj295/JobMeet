@@ -48,6 +48,7 @@ function bindSession(session: InterviewSession | null) {
   currentStage.value = session.currentStage || 'OPENING'
   completed.value = session.status === 'COMPLETED' || session.status === 'CANCELLED'
   messages.value = parseJsonList<InterviewMessage>(session.messagesJson)
+  lastIsFollowUp.value = Boolean(messages.value[messages.value.length - 1]?.isFollowUp)
   report.value = parseJsonObject<InterviewReport>(session.evaluationReportJson)
 }
 
@@ -124,6 +125,7 @@ async function resolveJobSkills(jobId?: number): Promise<string[]> {
 }
 
 async function submitTurn(isStart = false) {
+  if (submitting.value || completed.value) return
   if (!store.loggedIn.value) {
     store.openAuthModal('login')
     return
@@ -137,8 +139,12 @@ async function submitTurn(isStart = false) {
     const active = store.activeInterview.value
     if (active && !store.practiceMode.value) {
       const currentApp = store.applications.value.find((a) => a.id === active.applicationId)
-      if (isStart || currentApp?.status === 'INTERVIEW_INVITED') {
-        await store.syncApplicationStatus(active.applicationId, 'AI_INTERVIEWING', '候选人进入 AI 面试房间')
+      if (currentApp?.status === 'INTERVIEW_INVITED') {
+        const synced = await store.syncApplicationStatus(active.applicationId, 'AI_INTERVIEWING', '候选人进入 AI 面试房间')
+        if (!synced) {
+          store.showToast('投递状态已变化，请刷新后再进入面试', 'warning')
+          return
+        }
       }
       const jobSkills = await resolveJobSkills(active.jobId)
       const res = await unwrap<any>(
@@ -149,14 +155,15 @@ async function submitTurn(isStart = false) {
         })
       )
       answerInput.value = ''
-      lastIsFollowUp.value = Boolean(res.turn?.isFollowUp)
+      if (res.engine && res.engine !== 'llm') store.showToast('本轮使用规则评估', 'warning')
       if (res.session) {
         const idx = store.interviews.value.findIndex((it) => it.id === res.session.id)
         if (idx >= 0) store.interviews.value.splice(idx, 1, res.session)
         bindSession(res.session)
       }
       if (res.session?.status === 'COMPLETED' || res.turn?.isCompleted) {
-        await store.syncApplicationStatus(active.applicationId, 'EVALUATED', 'AI 面试完成并生成评估报告')
+        const synced = await store.syncApplicationStatus(active.applicationId, 'EVALUATED', 'AI 面试完成并生成评估报告')
+        if (!synced) store.showToast('报告已生成，投递进度尚未同步，请刷新确认', 'warning')
         const recLabel = getRecommendationMeta(res.session?.recommendation || res.turn?.report?.recommendation).label
         store.showToast(
           `AI 面试完成！综合得分 ${Math.round(res.session?.overallScore ?? res.turn?.report?.overallScore ?? 0)} 分（${recLabel}）`,
@@ -188,6 +195,7 @@ async function submitTurn(isStart = false) {
       })
     )
     const turn = res.data || res
+    if (res.engine !== 'llm') store.showToast('本轮使用规则评估', 'warning')
     lastIsFollowUp.value = Boolean(turn.isFollowUp)
     if (!isStart && submittedText) {
       messages.value.push({
@@ -250,6 +258,7 @@ function handleTextareaKeydown(e: KeyboardEvent) {
           class="btn"
           :class="{ 'btn-soft': store.practiceMode.value || !store.activeInterview.value }"
           @click="enterPracticeMode"
+          :disabled="submitting"
         >
           <Icon name="sparkles" :size="15" />
           <span>模拟面试练习</span>
@@ -283,6 +292,7 @@ function handleTextareaKeydown(e: KeyboardEvent) {
             :key="it.id"
             type="button"
             class="session-item"
+            :disabled="submitting"
             :class="{ active: !store.practiceMode.value && store.activeInterview.value?.id === it.id }"
             @click="switchToSession(it)"
           >

@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { http, setUnauthorizedHandler, TOKEN_KEY, unwrap } from '../api'
 import type {
   ApplicationEventLog,
@@ -30,7 +30,8 @@ const HR_NOTES_KEY = 'jobmeet_hr_cand_notes_v1'
 
 function readStorage<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key)
+    if (!currentUser.value) return fallback
+    const raw = localStorage.getItem(`${key}:${currentUser.value.id}`)
     return raw ? (JSON.parse(raw) as T) : fallback
   } catch {
     return fallback
@@ -39,7 +40,7 @@ function readStorage<T>(key: string, fallback: T): T {
 
 function writeStorage<T>(key: string, value: T) {
   try {
-    localStorage.setItem(key, JSON.stringify(value))
+    if (currentUser.value) localStorage.setItem(`${key}:${currentUser.value.id}`, JSON.stringify(value))
   } catch {
     // ignore quota
   }
@@ -122,7 +123,7 @@ const mobileSidebarOpen = ref(false)
 const sidebarCollapsed = ref(false)
 
 const jobs = ref<JobPosting[]>([])
-const jobDrafts = ref<JobDraft[]>(readStorage(JOB_DRAFTS_KEY, []))
+const jobDrafts = ref<JobDraft[]>([])
 const editingDraft = ref<JobDraft | null>(null)
 const editingJob = ref<JobPosting | null>(null)
 const selectedScreenAppId = ref<number | null>(null)
@@ -138,12 +139,21 @@ const myFairRegistrations = ref<JobFairRegistration[]>([])
 
 // Resume cache & HR saved talent pool & notes
 const resumeCache = reactive<Record<number, CandidateResume>>({})
-const savedTalentAppIds = ref<number[]>(readStorage(TALENT_POOL_KEY, []))
-const hrNotesMap = ref<Record<number, string>>(readStorage(HR_NOTES_KEY, {}))
+const savedTalentAppIds = ref<number[]>([])
+const hrNotesMap = ref<Record<number, string>>({})
 
 // HR Chat threads
-const chatThreads = ref<HrChatThread[]>(readStorage(HR_CHATS_KEY, []))
-const activeThreadId = ref<string>(chatThreads.value[0]?.id || '')
+const chatThreads = ref<HrChatThread[]>([])
+const activeThreadId = ref('')
+
+watch(() => currentUser.value?.id, (id) => {
+  if (!id) return
+  jobDrafts.value = readStorage(JOB_DRAFTS_KEY, [])
+  savedTalentAppIds.value = readStorage(TALENT_POOL_KEY, [])
+  hrNotesMap.value = readStorage(HR_NOTES_KEY, {})
+  chatThreads.value = readStorage(HR_CHATS_KEY, [])
+  activeThreadId.value = chatThreads.value[0]?.id || ''
+}, { flush: 'sync' })
 
 // Copilot messages
 const copilotMessages = ref<QaChatMessage[]>([
@@ -368,7 +378,10 @@ export function useRecruiterStore() {
       }
 
       const cid = currentUser.value?.companyId || 1
+      const owner = currentUser.value?.id
       const data = await unwrap<any>(http.get('/bff/recruiter/dashboard', { params: { companyId: cid } }))
+      if (!owner || owner !== currentUser.value?.id) return false
+      if (data.partial) showToast('部分招聘数据暂未加载，请稍后刷新', 'warning')
       jobs.value = Array.isArray(data.jobs) ? data.jobs : []
       applications.value = Array.isArray(data.applications) ? data.applications : []
       interviews.value = Array.isArray(data.interviews) ? data.interviews : []
@@ -536,6 +549,9 @@ export function useRecruiterStore() {
   }
 
   async function inviteAiInterview(app: JobApplication): Promise<InterviewSession> {
+    if (app.status === 'SUBMITTED' || app.status === 'MATCHING') {
+      await transitionApplication(app, 'SCREENED', 'HR 通过初筛并直接发起 AI 面试')
+    }
     let session = interviewByAppId.value[app.id]
     if (!session) {
       session = await unwrap<InterviewSession>(
@@ -550,9 +566,6 @@ export function useRecruiterStore() {
         })
       )
       interviews.value.unshift(session)
-    }
-    if (app.status === 'SUBMITTED' || app.status === 'MATCHING') {
-      await transitionApplication(app, 'SCREENED', 'HR 通过初筛并直接发起 AI 面试')
     }
     const latest = applications.value.find((a) => a.id === app.id) || app
     if (latest.status === 'SCREENED') {
@@ -671,8 +684,9 @@ export function useRecruiterStore() {
       myFairRegistrations.value.push(reg)
     }
     showToast(
-      reg.boothNo ? `参展报名成功！展位号 ${reg.boothNo}` : `已报名参展「${fair.title}」`,
-      'success'
+      reg.reviewStatus === 'PENDING' ? '参展申请已提交，等待平台审核'
+        : reg.reviewStatus === 'REJECTED' ? '该参展申请已被驳回' : `参展报名成功！展位号 ${reg.boothNo || '待分配'}`,
+      reg.reviewStatus === 'REJECTED' ? 'warning' : 'success'
     )
     return reg
   }
@@ -683,7 +697,7 @@ export function useRecruiterStore() {
       const updated = await unwrap<NotificationMessage>(http.post(`/notifications/${item.id}/read`))
       item.isRead = updated.isRead ?? 1
     } catch {
-      item.isRead = 1
+      showToast('标记已读失败，请稍后重试', 'warning')
     }
   }
 
@@ -693,9 +707,10 @@ export function useRecruiterStore() {
     try {
       await unwrap(http.post('/notifications/read-all'))
     } catch {
-      await Promise.allSettled(unread.map((n) => http.post(`/notifications/${n.id}/read`)))
+      showToast('批量标记失败，请稍后重试', 'warning')
+      return
     }
-    notifications.value.forEach((n) => (n.isRead = 1))
+    unread.forEach((n) => (n.isRead = 1))
     showToast('已将全部通知标为已读', 'success')
   }
 

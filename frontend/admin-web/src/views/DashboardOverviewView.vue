@@ -16,19 +16,6 @@ const openJobsCount = computed(() => store.jobs.value.filter((j) => j.status ===
 const approvedCompaniesCount = computed(() => store.companies.value.filter((c) => c.auditStatus === 'APPROVED').length)
 const totalJobViews = computed(() => store.jobs.value.reduce((acc, j) => acc + (j.viewCount || 0), 0))
 
-const aiSuccessRate = computed(() => {
-  const m = store.aiMetrics.value
-  if (!m.totalCalls) {
-    const f = store.platformFunnel.value
-    if (f.aiCallsTotal && f.aiCallsTotal > 0) {
-      return (((f.aiCallsTotal - (f.aiFallbackCount || 0)) / f.aiCallsTotal) * 100).toFixed(1)
-    }
-    return store.aiHealth.value.status === 'UP' ? '100.0' : '0.0'
-  }
-  const ok = Math.max(0, m.totalCalls - (m.errorCalls || 0))
-  return ((ok / m.totalCalls) * 100).toFixed(1)
-})
-
 const chartLabels = computed(() =>
   store.funnelDaily.value.map((d) => (d.metricDate ? d.metricDate.slice(5) : ''))
 )
@@ -85,9 +72,8 @@ const todoQuickList = computed(() =>
 )
 
 const aiModeTone = computed(() => {
-  if (store.aiHealth.value.status !== 'UP') return { box: 'danger', text: '服务离线', cls: 'kpi-trend-down' }
-  if (store.aiHealth.value.mode === 'llm') return { box: 'success', text: '大模型直出', cls: 'kpi-trend-up' }
-  return { box: 'warning', text: '规则兜底模式', cls: 'kpi-trend-warn' }
+  const { tone, label } = store.aiStatus.value
+  return { box: tone, text: label, cls: tone === 'success' ? 'kpi-trend-up' : tone === 'danger' ? 'kpi-trend-down' : 'kpi-trend-warn' }
 })
 
 const recentActivities = computed(() => store.allOperationLogs.value.slice(0, 6))
@@ -194,15 +180,15 @@ async function runForecast() {
 
       <div class="kpi-card">
         <div class="kpi-body">
-          <div class="kpi-label">智能体服务可用率</div>
+          <div class="kpi-label">本次启动大模型直出率</div>
           <div class="kpi-value-row">
-            <span class="kpi-value">{{ aiSuccessRate }}</span>
-            <span class="kpi-unit">%</span>
+            <span class="kpi-value">{{ store.modelRate.value }}</span>
+            <span v-if="store.aiMetrics.value.totalCalls" class="kpi-unit">%</span>
           </div>
           <div class="kpi-meta">
             <span :class="aiModeTone.cls" style="white-space: nowrap;">{{ aiModeTone.text }}</span>
             <span style="white-space: nowrap;">· {{ store.aiHealth.value.agents?.length || 7 }} 智能体</span>
-            <span style="white-space: nowrap;">· 调用 {{ store.platformFunnel.value.aiCallsTotal || store.aiMetrics.value.totalCalls }}</span>
+            <span style="white-space: nowrap;">· 调用 {{ store.aiMetrics.value.totalCalls }}</span>
           </div>
         </div>
         <div class="kpi-icon-box" :class="aiModeTone.box">

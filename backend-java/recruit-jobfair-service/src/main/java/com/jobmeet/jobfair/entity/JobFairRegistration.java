@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import java.time.LocalDateTime;
 
 @Entity
+@SecondaryTable(name = "job_fair_review", pkJoinColumns = @PrimaryKeyJoinColumn(name = "registration_id"))
 @Table(
         name = "job_fair_registration",
         uniqueConstraints = @UniqueConstraint(name = "uk_fair_part", columnNames = {"fair_id", "participant_type", "participant_id"})
@@ -27,6 +28,11 @@ public class JobFairRegistration {
 
     @Column(name = "booth_no", length = 32)
     private String boothNo;
+
+    @Column(table = "job_fair_review", name = "review_status")
+    private String reviewStatus;
+    public String getReviewStatus() { return reviewStatus == null ? "APPROVED" : reviewStatus; }
+    public void setReviewStatus(String status) { reviewStatus = status; }
 
     @Column(name = "created_at")
     private LocalDateTime createdAt = LocalDateTime.now();

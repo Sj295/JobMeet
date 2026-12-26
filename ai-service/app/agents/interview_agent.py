@@ -1,13 +1,12 @@
 """智能体 5：AI 面试官智能体 (LangGraph 条件分支状态机：开场 / 追问 / 推进阶段 / 评估报告 + 评分回调)."""
 
 import time
-import uuid
 from typing import Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 from app.core.callback import post_internal_callback
-from app.core.llm_factory import invoke_llm_json, set_last_llm_error
+from app.core.llm_factory import invoke_llm_json
 from app.core.metrics import metrics_store
 from app.fallback.engine import INTERVIEW_STAGES, _score_candidate_answer, fallback_interview_turn
 from app.schemas.contracts import (
@@ -19,13 +18,13 @@ from app.schemas.contracts import (
 
 
 class _InterviewOpeningLLMOutput(BaseModel):
-    question: str
+    question: str = Field(min_length=1)
 
 
 class _InterviewTurnLLMOutput(BaseModel):
     nextStage: Literal["OPENING", "FUNDAMENTALS", "PROJECT_DEEP_DIVE", "ARCHITECTURE"] = "FUNDAMENTALS"
     isFollowUp: bool = False
-    question: str
+    question: str = Field(min_length=1)
     answerScore: float = Field(ge=0, le=100)
     answerFeedback: str = ""
 
@@ -36,13 +35,16 @@ class _InterviewFinalLLMOutput(BaseModel):
     report: InterviewEvaluationReport
 
 
-class InterviewState(TypedDict, total=False):
-    request: InterviewTurnRequest
+class InterviewUpdate(TypedDict, total=False):
     callback_authorized: bool
     turn_data: InterviewTurnData
     engine: str
     callback_delivered: bool | None
     trace_nodes: list[str]
+
+
+class InterviewState(InterviewUpdate):
+    request: InterviewTurnRequest
 
 
 def _route_phase(state: InterviewState) -> Literal["opening", "evaluate_and_next", "finalize_report"]:
@@ -76,11 +78,11 @@ def _last_turn_was_followup(req: InterviewTurnRequest) -> bool:
     return False
 
 
-async def router_node(state: InterviewState) -> InterviewState:
+async def router_node(state: InterviewState) -> InterviewUpdate:
     return {"trace_nodes": [*state.get("trace_nodes", []), "stage_router"]}
 
 
-async def opening_node(state: InterviewState) -> InterviewState:
+async def opening_node(state: InterviewState) -> InterviewUpdate:
     req = state["request"]
     prompt = (
         f"岗位：{req.jobTitle}，技能要求：{req.jobSkills}\n"
@@ -115,7 +117,7 @@ async def opening_node(state: InterviewState) -> InterviewState:
     }
 
 
-async def evaluate_and_next_node(state: InterviewState) -> InterviewState:
+async def evaluate_and_next_node(state: InterviewState) -> InterviewUpdate:
     req = state["request"]
     history_text = "\n".join(
         f"[{m.role}/{m.stage}" + (f"/score={m.score}" if m.score is not None else "") + f"] {m.content}"
@@ -186,7 +188,7 @@ async def evaluate_and_next_node(state: InterviewState) -> InterviewState:
     }
 
 
-async def finalize_report_node(state: InterviewState) -> InterviewState:
+async def finalize_report_node(state: InterviewState) -> InterviewUpdate:
     req = state["request"]
     history_text = "\n".join(
         f"[{m.role}/{m.stage}" + (f"/score={m.score}" if m.score is not None else "") + f"] {m.content}"
@@ -244,8 +246,10 @@ async def finalize_report_node(state: InterviewState) -> InterviewState:
     }
 
 
-async def score_callback_node(state: InterviewState) -> InterviewState:
+async def score_callback_node(state: InterviewState) -> InterviewUpdate:
     req = state["request"]
+    if "turn_data" not in state:
+        raise RuntimeError("评分回调前缺少面试结果")
     data = state["turn_data"]
     if not data.isCompleted or not req.callbackUrl or data.report is None:
         return {"callback_delivered": None, "trace_nodes": [*state.get("trace_nodes", []), "score_callback:skipped"]}

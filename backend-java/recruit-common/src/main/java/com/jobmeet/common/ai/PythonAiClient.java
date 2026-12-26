@@ -13,7 +13,7 @@ import java.util.Optional;
 
 /**
  * 统一调用独立 Python AI/Agent 服务 (FastAPI + LangGraph) 的客户端。
- * 严格设置连接超时 (3s) 与读取超时 (默认 >= 18s，高于 Python LLM 超时)，调用失败返回 Optional.empty() 交由业务侧触发确定性降级兜底。
+ * 请求失败时由业务侧决定能否降级。避免在日志中输出含用户输入的响应体。
  */
 public class PythonAiClient {
 
@@ -54,7 +54,7 @@ public class PythonAiClient {
                     .body(new ParameterizedTypeReference<>() {});
             return Optional.ofNullable(response);
         } catch (Exception ex) {
-            log.warn("Python AI POST {} degraded to fallback: {}", path, ex.getMessage());
+            log.warn("Python AI POST {} failed: {}", path, ex.getClass().getSimpleName());
             return Optional.empty();
         }
     }
@@ -67,7 +67,7 @@ public class PythonAiClient {
                     .body(new ParameterizedTypeReference<>() {});
             return Optional.ofNullable(response);
         } catch (Exception ex) {
-            log.warn("Python AI GET {} degraded to fallback: {}", path, ex.getMessage());
+            log.warn("Python AI GET {} failed: {}", path, ex.getClass().getSimpleName());
             return Optional.empty();
         }
     }

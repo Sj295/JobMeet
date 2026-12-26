@@ -7,13 +7,8 @@ import Icon from './Icon.vue'
 const store = useAdminStore()
 
 const aiStatusMeta = computed(() => {
-  if (store.aiHealth.value.status !== 'UP') {
-    return { color: '#EF4444', label: '智能服务状态异常' }
-  }
-  if (store.aiHealth.value.mode === 'llm') {
-    return { color: '#22C55E', label: '大模型服务在线运行' }
-  }
-  return { color: '#F59E0B', label: '规则兜底模式运行中' }
+  const { tone, label } = store.aiStatus.value
+  return { color: `var(--${tone})`, label }
 })
 
 function badgeFor(key: MenuKey): { count: number; tone: 'neutral' | 'primary' | 'danger' } | null {

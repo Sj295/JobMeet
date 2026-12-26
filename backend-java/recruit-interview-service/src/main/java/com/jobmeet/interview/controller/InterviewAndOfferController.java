@@ -3,6 +3,7 @@ package com.jobmeet.interview.controller;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jobmeet.common.ai.PythonAiClient;
+import com.jobmeet.common.client.HiringRecords;
 import com.jobmeet.common.exception.BizException;
 import com.jobmeet.common.idempotency.IdempotencyGuard;
 import com.jobmeet.common.model.Result;
@@ -17,6 +18,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.LocalDate;
@@ -31,6 +33,7 @@ public class InterviewAndOfferController {
     private final JobOfferRepository offerRepo;
     private final ObjectMapper objectMapper;
     private final PythonAiClient aiClient;
+    private final HiringRecords records;
     private final IdempotencyGuard turnLockGuard = new IdempotencyGuard();
     private final String internalToken;
     private final String selfCallbackBase;
@@ -39,6 +42,7 @@ public class InterviewAndOfferController {
             InterviewSessionRepository interviewRepo,
             JobOfferRepository offerRepo,
             ObjectMapper objectMapper,
+            HiringRecords records,
             @Value("${jobmeet.ai.service-url:http://127.0.0.1:8200}") String aiUrl,
             @Value("${INTERNAL_CALLBACK_TOKEN}") String internalToken,
             @Value("${jobmeet.self-url:http://127.0.0.1:8106}") String selfCallbackBase
@@ -46,7 +50,8 @@ public class InterviewAndOfferController {
         this.interviewRepo = interviewRepo;
         this.offerRepo = offerRepo;
         this.objectMapper = objectMapper;
-        this.aiClient = new PythonAiClient(aiUrl, 35000);
+        this.records = records;
+        this.aiClient = new PythonAiClient(aiUrl, 40000);
         this.internalToken = internalToken;
         this.selfCallbackBase = selfCallbackBase;
     }
@@ -144,6 +149,33 @@ public class InterviewAndOfferController {
         return Result.ok(session);
     }
 
+    @GetMapping("/api/interviews/progress/{applicationId}")
+    public Result<Map<String, Object>> progress(@PathVariable Long applicationId, HttpServletRequest request) {
+        var ctx = UserContext.fromRequest(request);
+        boolean completed = interviewRepo.findByApplicationIdOrderByCreatedAtDesc(applicationId).stream()
+                .anyMatch(s -> "COMPLETED".equals(s.getStatus()) && s.getOverallScore() != null
+                        && visible(ctx, s.getCandidateId(), s.getCompanyId()));
+        String offer = offerRepo.findByApplicationId(applicationId)
+                .filter(o -> visible(ctx, o.getCandidateId(), o.getCompanyId()))
+                .map(JobOffer::getStatus).orElse("");
+        return Result.ok(Map.of("completed", completed, "offer", offer));
+    }
+
+    private boolean visible(UserContext ctx, Long candidateId, Long companyId) {
+        return ctx.isAdmin() || (ctx.isCandidate() && candidateId.equals(ctx.userId()))
+                || (ctx.isRecruiter() && companyId.equals(ctx.companyId()));
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode verifyApplication(UserContext ctx, Long id, Long jobId,
+                                                                     Long candidateId, Long companyId) {
+        var app = records.application(ctx, id);
+        if (app.path("jobId").asLong() != jobId || app.path("candidateId").asLong() != candidateId
+                || (companyId != null && app.path("companyId").asLong() != companyId)) {
+            throw new BizException(40300, "职位、候选人或企业与投递记录不一致");
+        }
+        return app;
+    }
+
     @PostMapping("/api/interviews")
     public Result<InterviewSession> invite(@Valid @RequestBody InviteInterviewRequest req, HttpServletRequest request) {
         UserContext ctx = UserContext.fromRequest(request);
@@ -157,23 +189,37 @@ public class InterviewAndOfferController {
         if (maxRounds < 1 || maxRounds > 10) {
             throw new BizException(40001, "面试轮次必须在 1 到 10 之间");
         }
+        String key = "interview-invite:" + req.applicationId();
+        String token = turnLockGuard.tryAcquireToken(key, Duration.ofSeconds(30));
+        if (token == null) {
+            throw new BizException(40902, "正在创建该投递的面试邀约，请勿重复提交");
+        }
+        try {
+            return createInvitation(req, ctx, maxRounds);
+        } finally {
+            turnLockGuard.release(key, token);
+        }
+    }
+
+    private Result<InterviewSession> createInvitation(InviteInterviewRequest req, UserContext ctx, int maxRounds) {
         boolean hasActive = interviewRepo.findByApplicationIdOrderByCreatedAtDesc(req.applicationId()).stream()
                 .anyMatch(s -> !"CANCELLED".equalsIgnoreCase(s.getStatus()));
         if (hasActive) {
             throw new BizException(40902, "该投递已存在面试会话，请勿重复发起邀约");
         }
-        Long effectiveCompanyId = ctx.isRecruiter()
-                ? ctx.companyId()
-                : (req.companyId() != null ? req.companyId() : (ctx.companyId() != null ? ctx.companyId() : 1L));
+        var app = verifyApplication(ctx, req.applicationId(), req.jobId(), req.candidateId(), req.companyId());
+        if (!Set.of("SCREENED", "INTERVIEW_INVITED").contains(app.path("status").asText())) {
+            throw new BizException(40901, "当前投递不处于可邀约阶段");
+        }
 
         InterviewSession session = new InterviewSession();
         session.setApplicationId(req.applicationId());
         session.setJobId(req.jobId());
-        session.setJobTitle(req.jobTitle());
-        session.setCompanyId(effectiveCompanyId);
-        session.setRecruiterId(req.recruiterId() != null ? req.recruiterId() : (ctx.userId() != null ? ctx.userId() : 1L));
+        session.setJobTitle(app.path("jobTitle").asText());
+        session.setCompanyId(app.path("companyId").asLong());
+        session.setRecruiterId(ctx.userId());
         session.setCandidateId(req.candidateId());
-        session.setCandidateName(req.candidateName());
+        session.setCandidateName(app.path("candidateName").asText());
         session.setInterviewType("AI_INTERVIEW");
         session.setStatus("INVITED");
         session.setCurrentStage("OPENING");
@@ -195,6 +241,7 @@ public class InterviewAndOfferController {
     ) throws Exception {
         UserContext ctx = UserContext.fromRequest(request);
         String lockKey = "interview-turn:" + id;
+        if (!ctx.isCandidate()) throw new BizException(40300, "仅候选人本人可作答");
         String lockToken = turnLockGuard.tryAcquireToken(lockKey, Duration.ofSeconds(45));
         if (lockToken == null) {
             throw new BizException(40902, "当前轮次正在评估中，请勿重复提交");
@@ -204,9 +251,6 @@ public class InterviewAndOfferController {
                 .orElseThrow(() -> new BizException(40400, "面试会话不存在: " + id));
         if (ctx.isCandidate() && (ctx.userId() == null || !ctx.userId().equals(session.getCandidateId()))) {
             throw new BizException(40300, "无权操作他人面试会话");
-        }
-        if (ctx.isRecruiter() && (ctx.companyId() == null || !ctx.companyId().equals(session.getCompanyId()))) {
-            throw new BizException(40300, "无权操作其他企业面试会话");
         }
         if ("CANCELLED".equals(session.getStatus())) {
             throw new BizException(40901, "该面试会话已取消，无法继续作答");
@@ -246,51 +290,15 @@ public class InterviewAndOfferController {
                 aiPayload,
                 Map.of(UserContext.HEADER_INTERNAL_TOKEN, internalToken)
         );
-        Map<String, Object> turnData;
-        String engine = "java-local-fallback";
-        if (aiResp.isPresent() && aiResp.get().get("data") instanceof Map<?, ?> rawData) {
-            turnData = new LinkedHashMap<>();
-            rawData.forEach((k, v) -> turnData.put(String.valueOf(k), v));
-            Object rawEng = aiResp.get().get("engine");
-            engine = rawEng != null && !String.valueOf(rawEng).isBlank() ? String.valueOf(rawEng) : "fallback";
-        } else {
-            // Java 侧本地兜底：按阶段推进并避免重复问题（覆盖 5 轮及以上）
-            int nextRound = previousRound + 1;
-            boolean done = previousRound >= session.getMaxRounds();
-            List<String> fallbackStages = List.of("OPENING", "FUNDAMENTALS", "PROJECT_DEEP_DIVE", "ARCHITECTURE", "ARCHITECTURE");
-            List<String> fallbackQuestions = List.of(
-                    "你好，欢迎参加【" + session.getJobTitle() + "】AI 技术面试！请先简要介绍你的核心技术栈与最具代表性的生产项目。",
-                    "针对岗位核心技术栈，请说明你在高并发或 AI 应用中如何保障超时控制、幂等性与结果稳定性？",
-                    "在你主导的项目中，遇到过最棘手的线上性能瓶颈或异常故障是什么？如何定位并验证修复效果？",
-                    "如果要设计一套 Java 微服务 + Python 多智能体协同评估系统，你会如何设计异步解耦与故障降级兜底方案？",
-                    "围绕【" + session.getJobTitle() + "】的线上稳定性与持续评测，你会如何建设全链路监控告警与灰度回归体系？"
-            );
-            int stageIdx = Math.min(previousRound, fallbackStages.size() - 1);
-            String nextStage = done ? "CLOSING" : fallbackStages.get(stageIdx);
-            String fallbackQuestion = done ? null : (previousRound < fallbackQuestions.size()
-                    ? fallbackQuestions.get(previousRound)
-                    : "（第 " + nextRound + " 轮深挖）请进一步说明你在【" + session.getJobTitle() + "】复杂场景下的关键架构权衡与压测验证结果。");
-            turnData = new LinkedHashMap<>();
-            turnData.put("nextStage", nextStage);
-            turnData.put("nextRound", done ? previousRound : nextRound);
-            turnData.put("isCompleted", done);
-            turnData.put("question", fallbackQuestion);
-            turnData.put("answerScore", previousRound > 0 && answer != null ? 80.0 : null);
-            turnData.put("answerFeedback", previousRound > 0 && answer != null ? "【本地兜底】回答要点清晰。" : null);
-            if (done) {
-                turnData.put("report", Map.of(
-                        "overallScore", 80.0,
-                        "technicalDepth", 82.0,
-                        "architectureDesign", 79.0,
-                        "communication", 81.0,
-                        "problemSolving", 78.0,
-                        "recommendation", "HIRE",
-                        "highlights", List.of("完成全部面试问答"),
-                        "risks", List.of("AI 服务暂未连接，建议人工复核"),
-                        "summary", "本地兜底评估通过，建议录用复核。"
-                ));
-            }
+        if (aiResp.isEmpty() || !(aiResp.get().get("data") instanceof Map<?, ?> turnData)
+                || !(turnData.get("isCompleted") instanceof Boolean done)
+                || !(turnData.get("nextRound") instanceof Number)
+                || (done ? !(turnData.get("report") instanceof Map<?, ?>)
+                         : !(turnData.get("question") instanceof String q) || q.isBlank())) {
+            // 服务不可用时保留当前轮次和作答机会，不能生成固定分数和录用建议。
+            throw new BizException(50301, "面试评估服务暂不可用，请保留回答并稍后重试");
         }
+        String engine = Objects.toString(aiResp.get().get("engine"), "fallback");
 
         // 重新加载最新持久化实体，防止覆盖 Python 异步/同步回调期间已写入的 callbackEventId 与评分字段
         InterviewSession latest = interviewRepo.findById(id).orElse(session);
@@ -452,30 +460,38 @@ public class InterviewAndOfferController {
         if (offerRepo.findByApplicationId(req.applicationId()).isPresent()) {
             throw new BizException(40902, "该投递已发放过 Offer，请勿重复发放");
         }
-        Long effectiveCompanyId = ctx.isRecruiter()
-                ? ctx.companyId()
-                : (req.companyId() != null ? req.companyId() : (ctx.companyId() != null ? ctx.companyId() : 1L));
+        var app = verifyApplication(ctx, req.applicationId(), req.jobId(), req.candidateId(), req.companyId());
+        if (!"EVALUATED".equals(app.path("status").asText())) {
+            throw new BizException(40901, "面试评估完成后才能发放 Offer");
+        }
+        var completed = interviewRepo.findByApplicationIdOrderByCreatedAtDesc(req.applicationId()).stream()
+                .filter(s -> "COMPLETED".equals(s.getStatus()) && s.getOverallScore() != null)
+                .filter(s -> req.interviewId() == null || req.interviewId().equals(s.getId()))
+                .filter(s -> req.jobId().equals(s.getJobId()) && req.candidateId().equals(s.getCandidateId())
+                        && s.getCompanyId().equals(app.path("companyId").asLong()))
+                .findFirst().orElseThrow(() -> new BizException(40901, "未找到本次投递对应的已完成面试"));
 
         JobOffer offer = new JobOffer();
         offer.setApplicationId(req.applicationId());
-        offer.setInterviewId(req.interviewId());
+        offer.setInterviewId(completed.getId());
         offer.setJobId(req.jobId());
-        offer.setJobTitle(req.jobTitle());
-        offer.setCompanyId(effectiveCompanyId);
+        offer.setJobTitle(app.path("jobTitle").asText());
+        offer.setCompanyId(app.path("companyId").asLong());
         offer.setCompanyName(req.companyName() != null && !req.companyName().isBlank() ? req.companyName() : "星云智创科技有限公司");
         offer.setCandidateId(req.candidateId());
-        offer.setCandidateName(req.candidateName());
+        offer.setCandidateName(app.path("candidateName").asText());
         offer.setSalaryMonthlyK(req.salaryMonthlyK());
         offer.setMonthsPerYear(months);
         offer.setOnboardDate(onboardDate);
         offer.setOfferLetter(req.offerLetter() != null && !req.offerLetter().isBlank() ? req.offerLetter()
                 : String.format("尊敬的 %s：恭喜您通过【%s】全部面试考核，诚邀您加入 %s，月薪 %dK × %d 薪！",
-                req.candidateName(), req.jobTitle(), offer.getCompanyName(), req.salaryMonthlyK(), offer.getMonthsPerYear()));
+                offer.getCandidateName(), offer.getJobTitle(), offer.getCompanyName(), req.salaryMonthlyK(), offer.getMonthsPerYear()));
         offer.setStatus("SENT");
         return Result.ok("Offer 已发放", offerRepo.save(offer));
     }
 
     @PostMapping("/api/offers/{id}/respond")
+    @Transactional
     public Result<JobOffer> respondOffer(
             @PathVariable Long id,
             @RequestBody Map<String, String> body,
@@ -484,8 +500,8 @@ public class InterviewAndOfferController {
         UserContext ctx = UserContext.fromRequest(request);
         JobOffer offer = offerRepo.findById(id)
                 .orElseThrow(() -> new BizException(40400, "Offer 不存在: " + id));
-        if (ctx.isRecruiter()) {
-            throw new BizException(40300, "招聘方无权代候选人响应 Offer");
+        if (!ctx.isCandidate()) {
+            throw new BizException(40300, "仅候选人本人可回复 Offer");
         }
         if (ctx.isCandidate() && (ctx.userId() == null || !ctx.userId().equals(offer.getCandidateId()))) {
             throw new BizException(40300, "无权操作他人 Offer");
@@ -494,7 +510,7 @@ public class InterviewAndOfferController {
             throw new BizException(40901, "当前 Offer 状态为 " + offer.getStatus() + "，不可重复操作");
         }
         String rawAction = body != null ? body.get("action") : null;
-        String action = (rawAction != null && !rawAction.isBlank() ? rawAction : "ACCEPT").trim().toUpperCase();
+        String action = Objects.toString(rawAction, "").trim().toUpperCase();
         if ("ACCEPT".equals(action) || "ACCEPTED".equals(action)) {
             offer.setStatus("ACCEPTED");
         } else if ("DECLINE".equals(action) || "DECLINED".equals(action)) {

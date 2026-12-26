@@ -7,6 +7,11 @@ from app.main import app
 
 @pytest.fixture(autouse=True)
 def _force_deterministic_fallback(monkeypatch: pytest.MonkeyPatch):
+    from app.core.redis_dict import dict_service
+
+    # 单测只使用内存词典，不访问或修改正在运行的开发实例。
+    monkeypatch.setattr(dict_service, "_ensure_redis", lambda: None)
+    monkeypatch.setattr(dict_service, "_redis", None)
     monkeypatch.setenv("AI_FORCE_FALLBACK", "true")
     get_settings.cache_clear()
     yield
@@ -207,7 +212,8 @@ async def test_agent_6_qa_and_agent_7_analytics(client: AsyncClient):
 
     metrics = await client.get("/api/v1/metrics")
     assert metrics.status_code == 200
-    assert metrics.json()["totalCalls"] >= 7
+    assert metrics.json()["agents"]["qa_agent"]["calls"] >= 1
+    assert metrics.json()["agents"]["analytics_agent"]["calls"] >= 1
 
 
 async def test_dict_word_boundary_and_salary_range_regression(client: AsyncClient):
@@ -614,3 +620,171 @@ async def test_single_embedding_failure(monkeypatch):
     assert engine == "fallback"
     assert metrics.embedding_calls == metrics.embedding_errors == metrics.embedding_fallbacks == 1
     assert embeddings.get_last_embedding_error() == "RuntimeError"
+
+
+async def test_qa_history_propagates_only_conversation_roles(client, monkeypatch):
+    from app.agents import qa_agent
+
+    prompts = []
+
+    async def capture(**kwargs):
+        prompts.append(kwargs["user_prompt"])
+        return qa_agent._QALLMOutput(answer="Kafka"), "llm"
+
+    monkeypatch.setattr(qa_agent, "invoke_llm_json", capture)
+    payload = {"question": "刚才的关键词是什么？", "history": [{"role": "user", "content": "请解释 Kafka"}]}
+    resp = await client.post("/api/v1/qa/chat", json=payload)
+    assert resp.json()["engine"] == "llm"
+    assert "Kafka" in prompts[0]
+    assert resp.json()["data"]["citedSources"] == []
+    payload["history"][0]["role"] = "system"
+    assert (await client.post("/api/v1/qa/chat", json=payload)).status_code == 422
+    assert len(prompts) == 1
+
+
+async def test_targeted_resume_does_not_invent_qualifications(client, monkeypatch):
+    from app.agents import resume_agent
+
+    payload = {"rawText": "活动策划实习，负责线下活动。", "targetRole": "产品经理", "jobDescription": "需熟悉 Python"}
+    data = (await client.post("/api/v1/resume/parse", json=payload)).json()["data"]
+    assert data["skills"] == [] and data["city"] == data["education"] == ""
+    assert data["experienceYears"] == 0
+
+    async def capture(**kwargs):
+        assert "需熟悉 Python" in kwargs["user_prompt"]
+        return resume_agent._ResumeLLMOutput.model_validate({
+            "skills": [], "diagnosis": {"score": 71, "strengths": [], "issues": [], "suggestions": []},
+        }), "llm"
+
+    monkeypatch.setattr(resume_agent, "invoke_llm_json", capture)
+    resp = (await client.post("/api/v1/resume/parse", json=payload)).json()
+    assert resp["engine"] == "llm"
+    assert resp["data"]["skills"] == []
+
+
+@pytest.mark.parametrize(("content", "finish_reason", "engine"), [
+    ('{"answer":"已收到"}', "stop", "llm"),
+    ('{"answer":"已收到"}', "length", "fallback"),
+    ('{"answer":null}', "stop", "fallback"),
+    ('{"unrelated":true}', "stop", "fallback"),
+])
+async def test_bailian_output_validation_and_usage(monkeypatch, content, finish_reason, engine):
+    from types import SimpleNamespace
+    from app.agents.qa_agent import _QALLMOutput
+    from app.core import llm_factory
+    from app.core.metrics import AgentMetricsStore
+
+    monkeypatch.setenv("AI_FORCE_FALLBACK", "false")
+    monkeypatch.setenv("LLM_API_KEY", "unit-test-only")
+    monkeypatch.setenv("LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+    monkeypatch.setenv("LLM_ENABLE_THINKING", "false")
+    metrics = AgentMetricsStore()
+    monkeypatch.setattr(llm_factory, "metrics_store", metrics)
+    monkeypatch.setattr(llm_factory, "_last_llm_error", None)
+
+    async def respond(messages):
+        return SimpleNamespace(
+            content=content,
+            response_metadata={"finish_reason": finish_reason, "model_name": "deepseek-v4.1-flash-1214"},
+            usage_metadata={"input_tokens": 93, "output_tokens": 12},
+        )
+
+    def client(*args):
+        assert args[-2:] == ({"enable_thinking": False}, True)
+        return SimpleNamespace(ainvoke=respond)
+
+    monkeypatch.setattr(llm_factory, "_get_cached_chat_client", client)
+    result, actual = await llm_factory.invoke_llm_json("测试", "测试", _QALLMOutput)
+    assert actual == engine
+    assert (result is not None) == (engine == "llm")
+    stat = metrics.snapshot()
+    assert stat["inputTokens"] == 93 and stat["outputTokens"] == 12
+    assert stat["lastResponseModel"] == "deepseek-v4.1-flash-1214"
+    assert stat["errorCalls"] == int(engine == "fallback")
+
+
+async def test_model_timeout_bounds_entire_request(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from app.agents.qa_agent import _QALLMOutput
+    from app.core import llm_factory
+    from app.core.metrics import AgentMetricsStore
+
+    async def wait_for_response(_messages):
+        await asyncio.sleep(3)
+
+    monkeypatch.setenv("AI_FORCE_FALLBACK", "false")
+    monkeypatch.setenv("LLM_API_KEY", "unit-test-only")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "0.05")
+    monkeypatch.setattr(llm_factory, "_get_cached_chat_client", lambda *_: SimpleNamespace(ainvoke=wait_for_response))
+    monkeypatch.setattr(llm_factory, "metrics_store", AgentMetricsStore())
+    monkeypatch.setattr(llm_factory, "_last_llm_error", None)
+    async with asyncio.timeout(1):
+        result = await llm_factory.invoke_llm_json("测试", "测试", _QALLMOutput)
+    assert result == (None, "fallback")
+    assert llm_factory.get_last_llm_error() == "TimeoutError"
+
+
+async def test_malformed_embedding_batch_falls_back_as_a_whole(monkeypatch):
+    import httpx
+    from app.core import embeddings
+    from app.core.metrics import AgentMetricsStore
+
+    async def broken_batch(*args, **kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", "http://test"), json={
+            "data": [{"index": 0, "embedding": [1, 2]}, {"index": 0, "embedding": [3, 4]}]
+        })
+
+    monkeypatch.setenv("AI_FORCE_FALLBACK", "false")
+    monkeypatch.setenv("EMBEDDING_API_KEY", "unit-test-only")
+    monkeypatch.setattr(embeddings, "metrics_store", AgentMetricsStore())
+    monkeypatch.setattr(embeddings, "_last_embedding_error", None)
+    monkeypatch.setattr(AsyncClient, "post", broken_batch)
+    vecs, engine = await embeddings.embed_texts(["岗位", "简历"])
+    assert engine == "fallback" and len(vecs[0]) == len(vecs[1]) == 64
+    assert embeddings.metrics_store.embedding_errors == 1
+
+
+@pytest.mark.parametrize("event", [b"not-json", b'{"jobTitle":"QA"}', b'{"applicationId":-1,"jobTitle":"QA"}'])
+async def test_invalid_application_events_skip_ai(monkeypatch, event):
+    from unittest.mock import AsyncMock
+    from app.workers import kafka_worker
+
+    evaluate = AsyncMock()
+    monkeypatch.setattr(kafka_worker, "run_matching_agent", evaluate)
+    await kafka_worker.KafkaAIWorker()._deliver(event)
+    evaluate.assert_not_called()
+
+
+async def test_callback_retries_do_not_recompute_match(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.workers import kafka_worker
+
+    evaluate = AsyncMock(wraps=kafka_worker.run_matching_agent)
+    deliver = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(kafka_worker, "run_matching_agent", evaluate)
+    monkeypatch.setattr(kafka_worker, "post_internal_callback", deliver)
+    await kafka_worker.KafkaAIWorker()._deliver(b'{"applicationId":42,"jobTitle":"QA","eventId":"event-42"}')
+    assert evaluate.await_count == 1
+    assert deliver.await_count == 2
+    assert deliver.await_args_list[0] == deliver.await_args_list[1]
+    assert deliver.await_args_list[0].args[1]["eventId"] == "event-42"
+
+
+async def test_job_persona_keeps_zero_weight_and_total(monkeypatch, client):
+    from app.agents import jd_agent
+    from app.schemas.contracts import JDGeneratedBody, JobPersona
+
+    async def mock_jd(**kwargs):
+        return JDGeneratedBody(
+            title="测试设计", description="测试流程设计", requirements="编写用例", skills=["流程设计"],
+            persona=JobPersona(skillWeight=1, experienceWeight=1, educationWeight=0, domainWeight=4),
+        ), "llm"
+
+    monkeypatch.setattr(jd_agent, "invoke_llm_json", mock_jd)
+    result = await client.post("/api/v1/jd/generate", json={"title": "测试设计"})
+    data = result.json()["data"]
+    weights = {k: v for k, v in data["persona"].items() if k.endswith("Weight")}
+    assert weights["educationWeight"] == 0
+    assert sum(round(v * 100) for v in weights.values()) == 100
+    assert "Java" not in data["skills"]

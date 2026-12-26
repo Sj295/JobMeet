@@ -1,11 +1,17 @@
 from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+SERVICE_DIR = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=("../.env", ".env"),
+        env_file=(SERVICE_DIR.parent / ".env", SERVICE_DIR / ".env"),
         env_file_encoding="utf-8",
+        env_ignore_empty=True,
         extra="ignore",
     )
 
@@ -26,7 +32,7 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-v3"
     embedding_dimensions: int = 64
     embedding_batch_size: int = 10
-    llm_timeout_seconds: float = 25.0
+    llm_timeout_seconds: float = Field(default=25.0, gt=0)
     ai_force_fallback: bool = False
 
     # Middleware
@@ -46,11 +52,11 @@ class Settings(BaseSettings):
 
     @property
     def effective_llm_api_key(self) -> str:
-        return (self.llm_api_key or self.dashscope_api_key).strip()
+        return self.llm_api_key.strip() or self.dashscope_api_key.strip()
 
     @property
     def effective_embedding_api_key(self) -> str:
-        return (self.embedding_api_key or self.llm_api_key or self.dashscope_api_key).strip()
+        return self.embedding_api_key.strip() or self.effective_llm_api_key
 
     @property
     def llm_available(self) -> bool:

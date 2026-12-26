@@ -13,6 +13,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestClient;
 
@@ -177,6 +178,7 @@ public class CompanyController {
     }
 
     @PostMapping("/api/admin/companies/{id}/audit")
+    @Transactional
     public Result<Company> audit(
             @PathVariable Long id,
             @Valid @RequestBody AuditCompanyRequest req,
@@ -213,7 +215,9 @@ public class CompanyController {
                         .retrieve()
                         .toBodilessEntity();
             } catch (Exception ex) {
-                log.warn("Failed to bind companyId={} to ownerUserId={}: {}", saved.getId(), saved.getOwnerUserId(), ex.getMessage());
+                log.warn("Company binding failed, companyId={}, ownerUserId={}, cause={}",
+                        saved.getId(), saved.getOwnerUserId(), ex.getClass().getSimpleName());
+                throw new BizException(50301, "企业账号绑定失败，审核状态未更新，请稍后重试");
             }
         }
         return Result.ok("企业审核已更新", saved);

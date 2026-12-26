@@ -118,23 +118,27 @@ async function sendJobCard() {
 // AI-assisted reply fills the input box first for HR confirmation before sending!
 async function handleAiDraftReply() {
   if (!currentThread.value || generatingReply.value) return
+  const thread = currentThread.value
+  const originalDraft = draft.value
   generatingReply.value = true
   try {
     const lastCandMsg = [...currentThread.value.messages].reverse().find((m) => m.sender === 'candidate')?.content || ''
     const res = await unwrap<any>(
       http.post('/ai/qa/chat', {
         role: 'RECRUITER',
-        question: `请以专业温和的 HR 语气，草拟一段给候选人 ${currentThread.value.candidateName}（应聘 ${currentThread.value.jobTitle}）的回复。对方最近消息：${lastCandMsg}`
+        question: `请以专业温和的 HR 语气，草拟一段给应聘「${thread.jobTitle}」的候选人的回复。对方最近消息：${lastCandMsg}`
       })
     )
     const body = res.data || res
-    draft.value =
-      body.answer ||
-      `${currentThread.value.candidateName}您好，感谢投递「${currentThread.value.jobTitle}」，我们已查看您的简历并认为匹配度较高，欢迎进一步沟通面试时间。`
+    if (currentThread.value?.id !== thread.id || draft.value !== originalDraft) return
+    if (res.engine !== 'llm' || !body.answer?.trim()) {
+      store.showToast('模型暂时无法生成回复，已保留原草稿', 'warning')
+      return
+    }
+    draft.value = body.answer
     store.showToast('AI 已生成建议回复并填入输入框，请确认后发送', 'info')
-  } catch {
-    draft.value = `${currentThread.value.candidateName}您好，已收到您投递的「${currentThread.value.jobTitle}」简历，您的核心技能背景与岗位较契合，方便安排一次线上 AI 初面吗？`
-    store.showToast('已填入推荐回复草稿，请确认后发送', 'info')
+  } catch (e: any) {
+    store.showToast(`生成回复失败，已保留原草稿。 ${e.message}`, 'warning')
   } finally {
     generatingReply.value = false
   }

@@ -26,10 +26,10 @@ ai-install:
 	cd ai-service && uv sync --all-extras
 
 ai-dev:
-	cd ai-service && uv run uvicorn app.main:app --host 0.0.0.0 --port 8200 --reload
+	cd ai-service && uv run --all-extras uvicorn app.main:app --host 127.0.0.1 --port 8200 --reload
 
 ai-test:
-	cd ai-service && uv run pytest -v
+	cd ai-service && uv run --all-extras python -m pytest -v
 
 java-build:
 	cd backend-java && mvn clean package -DskipTests
