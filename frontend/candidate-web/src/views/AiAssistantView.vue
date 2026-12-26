@@ -355,7 +355,7 @@ async function handleSend(overrideText?: string, forceMode?: AssistantSession['m
   const shouldSearchJobs =
     forceMode === 'job-search' ||
     /(推荐|查|搜|找|有什么|有哪些).*(职位|岗位|工作|实习)/.test(text) ||
-    (!looksLikeQuestion && /k以上|k以下/i.test(text))
+    (!looksLikeQuestion && /\d\s*(?:[k千]元?|万元?|元)\s*(?:以上|以下|以内|封顶|起|\+)/i.test(text))
 
   try {
     if (shouldSearchJobs) {
@@ -365,6 +365,7 @@ async function handleSend(overrideText?: string, forceMode?: AssistantSession['m
       const parts: string[] = []
       if (intent?.city) parts.push(`城市 ${intent.city}`)
       if (intent?.salaryMin) parts.push(`薪资 ≥ ${intent.salaryMin}K`)
+      if (intent?.salaryMax) parts.push(`薪资 ≤ ${intent.salaryMax}K`)
       if (intent?.skills?.length) parts.push(`技能 ${intent.skills.join('、')}`)
       pushMsg(session, {
         role: 'assistant',
@@ -439,6 +440,10 @@ async function applyFromChat(job: JobPosting) {
 function handleSuggestedAction(action: string) {
   if (action === '立即登录') {
     store.openAuthModal('login')
+    return
+  }
+  if (action === '查看投递进度' || action === '查看我的面试邀约') {
+    store.navigate('profile', action === '查看投递进度' ? 'applications' : 'interviews')
     return
   }
   if (action.includes('编辑在线简历') || action.includes('完善在线简历')) {

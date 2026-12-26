@@ -73,6 +73,67 @@ async def test_agent_2_intent_search(client: AsyncClient):
     assert len(parsed["queryVector"]) == 64
 
 
+@pytest.mark.parametrize(("text", "low", "high"), [
+    ("帝都 2.5万元以上", 25, None),
+    ("北京 9万以上", 90, None),
+    ("上海 2-3.5万", 20, 35),
+    ("南京 12000元以内", None, 12),
+    ("月薪 6000-12000元", 6, 12),
+    ("北京 3万-20K", 20, 30),
+    ("3-5年 Docker/K8s", None, None),
+])
+async def test_monthly_salary_units(client, text, low, high):
+    response = await client.post("/api/v1/search/intent", json={"query": text})
+    parsed = response.json()["data"]
+    assert (parsed["salaryMin"], parsed["salaryMax"]) == (low, high)
+    assert parsed["esFilterHint"].get("salaryMinGte") == low
+    assert parsed["esFilterHint"].get("salaryMaxLte") == high
+
+
+async def test_model_score_and_default_summary_agree(client, monkeypatch):
+    from app.agents import matching_agent
+
+    async def without_summary(**kwargs):
+        return matching_agent._MatchLLMOutput(
+            overallScore=51.2, skillScore=50, experienceScore=55, educationScore=70,
+            recommendation="STRONG_RECOMMEND", summary=" ",
+        ), "llm"
+
+    monkeypatch.setattr(matching_agent, "invoke_llm_json", without_summary)
+    resp = await client.post("/api/v1/match/evaluate", json={"jobTitle": "开发", "jobSkills": ["Java"]})
+    data = resp.json()["data"]
+    assert data["recommendation"] == "NOT_RECOMMEND"
+    assert "51.2" in data["summary"] and "暂不推荐" in data["summary"]
+
+
+async def test_qa_citations_are_retrieved_and_in_scope(client, monkeypatch):
+    from app.agents import qa_agent
+
+    async def with_invalid_citations(**kwargs):
+        return qa_agent._QALLMOutput(
+            answer="可以查看面试报告。",
+            citedSources=["管理端企业风控与词典治理", "不存在的手册", "AI 面试流程与评估报告", "AI 面试流程与评估报告", "Offer 与入职闭环"],
+        ), "llm"
+
+    monkeypatch.setattr(qa_agent, "invoke_llm_json", with_invalid_citations)
+    resp = await client.post("/api/v1/qa/chat", json={"question": "如何查看面试报告？"})
+    assert resp.json()["data"]["citedSources"] == ["AI 面试流程与评估报告"]
+
+
+async def test_rule_answer_uses_an_offer_source(client):
+    resp = await client.post("/api/v1/qa/chat", json={"question": "我怎么接受 Offer？"})
+    answer = resp.json()["data"]
+    assert "接受或婉拒" in answer["answer"]
+    assert answer["citedSources"] == ["Offer 与入职闭环"]
+
+
+async def test_city_alias_does_not_erase_other_search_terms(client):
+    resp = await client.post("/api/v1/search/intent", json={"query": "SH shell CI/CD"})
+    data = resp.json()["data"]
+    assert data["city"] == "上海"
+    assert data["queryWithoutCity"] == "shell CI/CD"
+
+
 async def test_agent_3_resume_parse(client: AsyncClient):
     resp = await client.post(
         "/api/v1/resume/parse",

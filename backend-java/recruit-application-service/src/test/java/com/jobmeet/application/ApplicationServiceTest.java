@@ -63,6 +63,11 @@ class ApplicationServiceTest {
         Result<JobApplication> first = controller.submit(submitReq, req);
         assertEquals(200, first.code());
         Long appId = first.data().getId();
+        assertEquals("SCREENED", first.data().getStatus());
+        var delayed = new ApplicationController.MatchCallbackRequest(
+                "match-" + appId, 7.5, "fallback", Map.of());
+        assertTrue(controller.matchCallback(appId, "callback-test-only", delayed).message().contains("幂等"));
+        assertEquals(first.data().getMatchScore(), controller.detail(appId, req).data().getMatchScore());
 
         // 相同幂等键再次请求返回既有记录，不重复创建
         Result<JobApplication> second = controller.submit(submitReq, req);
@@ -90,6 +95,11 @@ class ApplicationServiceTest {
         Result<JobApplication> invited = controller.transition(
                 appId, new ApplicationController.TransitionRequest("INTERVIEW_INVITED", "发起AI面试"), req);
         assertEquals("INTERVIEW_INVITED", invited.data().getStatus());
+        var afterInvite = new ApplicationController.MatchCallbackRequest(
+                "late-" + appId, 42.0, "fallback", Map.of());
+        controller.matchCallback(appId, "callback-test-only", afterInvite);
+        assertEquals(92.5, controller.detail(appId, req).data().getMatchScore());
+        assertTrue(controller.logs(appId, req).data().stream().noneMatch(e -> e.getEventId().equals("late-" + appId)));
 
         // 非法跳步 INTERVIEW_INVITED -> HIRED 必须被状态机拦截
         BizException ex = assertThrows(BizException.class, () ->

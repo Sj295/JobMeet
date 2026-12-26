@@ -98,6 +98,22 @@ class JobControllerTest {
     }
 
     @Test
+    void shouldNormalizeMonthlySalaryWhenPythonIsOffline() {
+        JobPostingRepository jobs = mock(JobPostingRepository.class);
+        when(jobs.findByStatusOrderByCreatedAtDesc("OPEN")).thenReturn(List.of(
+                buildJob(1L, 1L, "开发工程师", "北京", 25, 40, "OPEN"),
+                buildJob(2L, 1L, "研发实习生", "北京", 6, 10, "OPEN")));
+        var controller = createController(jobs);
+        assertEquals(0, controller.intentSearch("北京9万以上").data().get("total"));
+        assertEquals(1, controller.intentSearch("北京月薪2.5万元以上").data().get("total"));
+        assertEquals(1, controller.intentSearch("北京 6000-12000元").data().get("total"));
+        assertEquals(1, controller.intentSearch("北京 12000元以内").data().get("total"));
+        var intent = (Map<?, ?>) controller.intentSearch("北京 3万-20K").data().get("parsedIntent");
+        assertEquals(20, intent.get("salaryMin"));
+        assertEquals(30, intent.get("salaryMax"));
+    }
+
+    @Test
     void shouldRejectInvalidJdInputsBeforeCallingTheModel() {
         var controller = createController(mock(JobPostingRepository.class));
         var hr = new MockHttpServletRequest();

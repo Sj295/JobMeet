@@ -65,6 +65,7 @@ class ParsedIntent(BaseModel):
     intentType: Literal["JOB_SEARCH", "SALARY_INQUIRY", "COMPANY_INQUIRY", "CAREER_ADVICE"] = "JOB_SEARCH"
     normalizedQuery: str
     city: str | None = None
+    queryWithoutCity: str | None = None
     roles: list[str] = Field(default_factory=list)
     skills: list[str] = Field(default_factory=list)
     salaryMin: int | None = None

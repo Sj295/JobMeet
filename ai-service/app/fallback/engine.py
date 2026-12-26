@@ -102,24 +102,41 @@ def fallback_generate_jd(req: JDGenerateRequest) -> JDGeneratedBody:
     )
 
 
+_AMOUNT = r"(\d{1,6}(?:\.\d{1,2})?)"
+_SALARY_UNIT = r"([kK千]元?|万元?|元)"
+_MONTHLY_SALARY = re.compile(
+    rf"(?<![\d.])(?:{_AMOUNT}\s*{_SALARY_UNIT}?\s*[-~到至]\s*)?"
+    rf"{_AMOUNT}\s*{_SALARY_UNIT}(?![a-zA-Z0-9])\s*(及以下|以下|以内|封顶|以上|起|左右|\+)?"
+)
+
+
+def parse_monthly_salary(query: str) -> tuple[int | None, int | None]:
+    """薪资字段以整数 K 存储。区间左侧省略单位时沿用右侧单位。"""
+    match = _MONTHLY_SALARY.search(query)
+    if not match:
+        return None, None
+
+    def in_k(amount: str, unit: str) -> int:
+        factor = 10 if unit.startswith("万") else (0.001 if unit == "元" else 1)
+        return max(1, int(float(amount) * factor + 0.5))
+
+    left, left_unit, right, right_unit, suffix = match.groups()
+    end = in_k(right, right_unit)
+    if left:
+        start = in_k(left, left_unit or right_unit)
+        return min(start, end), max(start, end)
+    if suffix in {"以下", "以内", "封顶", "及以下"}:
+        return None, end
+    return end, None
+
+
 def fallback_parse_intent(query: str, candidate_skills: list[str]) -> ParsedIntent:
     matched = dict_service.match_terms(query)
     city = matched["CITY"][0] if matched["CITY"] else None
     skills = list(dict.fromkeys([*matched["SKILL"], *candidate_skills]))
     roles = matched["ROLE"]
 
-    salary_min = None
-    salary_max = None
-    range_match = re.search(r"(\d{1,3})\s*[kK千]?\s*[-~到至]\s*(\d{1,3})\s*[kK千]", query)
-    max_match = re.search(r"(\d{1,3})\s*[kK千]\s*(?:以下|以内|封顶|及以下)", query)
-    min_match = re.search(r"(\d{1,3})\s*[kK千]\s*(以上|\+|起)?", query)
-    if range_match:
-        s1, s2 = int(range_match.group(1)), int(range_match.group(2))
-        salary_min, salary_max = min(s1, s2), max(s1, s2)
-    elif max_match:
-        salary_max = int(max_match.group(1))
-    elif min_match:
-        salary_min = int(min_match.group(1))
+    salary_min, salary_max = parse_monthly_salary(query)
 
     exp_match = re.search(
         r"(?<!\d)(\d{1,2})\s*(?:[-~到至]\s*(\d{1,2})\s*)?年(?!(?:月|届|校招|春招|秋招|毕业|入学))",
@@ -287,7 +304,12 @@ def compute_match_recommendation(
     return "NOT_RECOMMEND"
 
 
-def fallback_match_evaluate(req: MatchEvaluateRequest) -> MatchEvaluationResult:
+def format_match_summary(req: MatchEvaluateRequest, score: float) -> str:
+    label = RECOMMENDATION_LABELS[compute_match_recommendation(score)]
+    return f"候选人【{req.candidateName}】与岗位【{req.jobTitle}】综合匹配度 {score} 分（{label}）。"
+
+
+def fallback_match_evaluate(req: MatchEvaluateRequest, *, similarity: float | None = None) -> MatchEvaluationResult:
     job_set = {s.strip().lower(): s.strip() for s in req.jobSkills if s.strip()}
     cand_set = {s.strip().lower(): s.strip() for s in req.candidateSkills if s.strip()}
     # 补充词典标准化比对
@@ -330,9 +352,11 @@ def fallback_match_evaluate(req: MatchEvaluateRequest) -> MatchEvaluationResult:
     if req.jobCity and req.candidateCity and req.jobCity in req.candidateCity:
         edu_score = min(98.0, edu_score + 4.0)
 
-    v_job = local_hashed_embedding(f"{req.jobTitle} {' '.join(req.jobSkills)} {req.jobDescription}")
-    v_cand = local_hashed_embedding(f"{' '.join(req.candidateSkills)} {req.resumeSummary}")
-    sim = cosine_similarity(v_job, v_cand)
+    sim = similarity
+    if sim is None:
+        v_job = local_hashed_embedding(f"{req.jobTitle} {' '.join(req.jobSkills)} {req.jobDescription}")
+        v_cand = local_hashed_embedding(f"{' '.join(req.candidateSkills)} {req.resumeSummary}")
+        sim = cosine_similarity(v_job, v_cand)
 
     overall = round(min(100.0, max(0.0, skill_score * 0.50 + exp_score * 0.25 + edu_score * 0.15 + (sim * 100.0) * 0.10)), 1)
     rec = compute_match_recommendation(overall)
@@ -364,7 +388,7 @@ def fallback_match_evaluate(req: MatchEvaluateRequest) -> MatchEvaluationResult:
         strengths=strengths,
         gaps=gaps,
         recommendation=rec,
-        summary=f"候选人【{req.candidateName}】与岗位【{req.jobTitle}】综合匹配度 {overall} 分（{RECOMMENDATION_LABELS.get(rec, rec)}）。",
+        summary=format_match_summary(req, overall),
     )
 
 
@@ -506,56 +530,63 @@ def fallback_qa(req: QARequest) -> QAData:
             return QAData(
                 answer="平台管理员可在【Redis 意图词典管理】中新增或修改 SKILL/CITY/ROLE 同义词词条，保存后会自动同步至 Python AI 服务的 Redis 意图词典缓存，实时生效。",
                 intentCategory="ADMIN_DICTIONARY",
-                citedSources=["职遇 JobMeet · 意图词典治理手册"],
+                citedSources=["管理端企业风控与词典治理"],
                 suggestedActions=["维护 Redis 意图词典", "测试自然语言意图搜索"],
             )
         if "降级" in q or "监控" in q or "智能体" in q or "ai" in q.lower():
             return QAData(
                 answer="在【AI 智能体健康与降级监控】面板可实时查看 7 大智能体累计调用量、LLM 成功率、程序兜底触发率以及各智能体平均耗时；当兜底率异常升高时请检查 LLM_API_KEY 与网络超时配置。",
                 intentCategory="ADMIN_AI_MONITOR",
-                citedSources=["职遇 JobMeet · AI 服务可观测性规范"],
+                citedSources=["管理端 AI 健康与降级监控"],
                 suggestedActions=["刷新 AI 健康监控", "查看企业资质审核队列"],
             )
         return QAData(
             answer="作为平台管理员，你可以在管理端执行企业入驻风控审核、热更新 Redis 意图搜索词典、监控 7 大智能体健康与降级指标，以及发布专场招聘会。",
             intentCategory="ADMIN_GUIDE",
-            citedSources=["职遇 JobMeet · 平台管理与风控手册"],
+            citedSources=["管理端企业风控与词典治理", "管理端 AI 健康与降级监控"],
             suggestedActions=["审核待认证企业", "查看 AI 智能体监控"],
         )
 
     if req.role == "RECRUITER":
         if "面试" in q or "评分" in q:
             return QAData(
-                answer="你可以在【候选人管道】中对通过初筛的候选人发起 AI 面试邀约；候选人完成 5 轮多阶段问答与追问后，系统会通过异步回调自动写入结构化评估报告与录用建议。",
+                answer="在候选人看板中对通过初筛的候选人发起 AI 面试邀约。候选人完成设定轮次后，你可以在【面试与 Offer】查看评估报告与问答实录。",
                 intentCategory="RECRUITER_INTERVIEW",
-                citedSources=["职遇 JobMeet · AI 面试官操作指南", "候选人管道状态机规范"],
+                citedSources=["AI 面试流程与评估报告"],
                 suggestedActions=["查看候选人管道", "查看 AI 面试评估报告"],
             )
         return QAData(
-            answer="作为招聘方，你可以使用「AI 生成 JD」自动产出岗位描述与能力画像，发布后系统自动异步同步至 ES 语义检索库；收到投递后由 Python 智能体自动完成人岗匹配评分。",
+            answer="使用「AI 生成 JD」起草岗位描述与能力画像，确认发布后求职者即可搜索在招岗位。收到投递后，可在候选人看板中查看匹配分和待核实技能。",
             intentCategory="RECRUITER_GUIDE",
-            citedSources=["职遇 JobMeet · 招聘端全链路手册"],
+            citedSources=["招聘端 JD 生成与候选人管道", "人岗匹配与投递初筛"],
             suggestedActions=["前往发布新职位", "查看招聘漏斗数据"],
         )
 
+    if "offer" in q.lower() or "入职" in q:
+        return QAData(
+            answer="在个人求职中心打开待确认的 Offer，核对薪酬和入职日期，再选择接受或婉拒。确认后可在投递进度中查看结果。",
+            intentCategory="CANDIDATE_OFFER",
+            citedSources=["Offer 与入职闭环"],
+            suggestedActions=["查看投递进度"],
+        )
     if "简历" in q or "诊断" in q:
         return QAData(
             answer="在应聘端【我的简历】中上传或填写在线简历后，点击「AI 解析与诊断」，智能体会从技能匹配度、STAR 量化成果和工程深度给出 0-100 评分与具体改写建议。",
             intentCategory="RESUME_OPTIMIZATION",
-            citedSources=["职遇 JobMeet · 简历诊断能力说明"],
+            citedSources=["人岗匹配与投递初筛"],
             suggestedActions=["立即优化简历", "体验意图职位搜索"],
         )
     if "面试" in q:
         return QAData(
             answer="收到 HR 发起的 AI 面试邀约后，可在【我的面试】进入面试房间。AI 面试官会围绕开场、基础原理、项目深挖、架构设计四个阶段提问并根据回答实时追问。",
             intentCategory="CANDIDATE_INTERVIEW",
-            citedSources=["职遇 JobMeet · 应聘端面试指南"],
+            citedSources=["AI 面试流程与评估报告"],
             suggestedActions=["查看我的面试邀约", "查看投递进度"],
         )
     return QAData(
         answer="你好！我是职遇 JobMeet 智能助手。你可以直接用自然语言搜索职位（例如「北京 3年 Java 转 AI 25k以上」），或向我咨询简历优化、投递进度及 AI 面试准备建议。",
         intentCategory="GENERAL_QA",
-        citedSources=["职遇 JobMeet 平台知识库"],
+        citedSources=["意图搜索与行业词典", "人岗匹配与投递初筛", "AI 面试流程与评估报告"],
         suggestedActions=["自然语言搜职位", "AI 诊断我的简历"],
     )
 

@@ -118,6 +118,8 @@ async def intent_classify_node(state: IntentState) -> IntentUpdate:
             salaryMax=s_max,
             experienceYears=llm_parsed.experienceYears,
         )
+    if parsed.city:
+        parsed.queryWithoutCity = dict_service.without_city(req.query, parsed.city)
     return {
         "parsed": parsed,
         "engine": engine,

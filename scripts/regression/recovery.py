@@ -1,6 +1,9 @@
 """Failure injection and recovery on the disposable instance only."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
 import time
 from uuid import uuid4
 
@@ -13,6 +16,50 @@ def auth(client, name):
     response = client.post("/auth/login", json={"username": name, "password": "123456"})
     response.raise_for_status()
     return {"Authorization": "Bearer " + response.json()["data"]["token"]}
+
+
+def verify_rejection_during_matching(client, hr, cand, resume_id):
+    """在临时 AI 端口收到匹配请求后，先完成 HR 拒绝，再返回评分或 503。"""
+    rejected = []
+
+    class Matcher(BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.headers.get("Transfer-Encoding") == "chunked":
+                body = bytearray()
+                while size := int(self.rfile.readline().split(b";", 1)[0], 16):
+                    body.extend(self.rfile.read(size))
+                    self.rfile.readline()
+                self.rfile.readline()
+            else:
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+            payload = json.loads(body)
+            aid = payload["applicationId"]
+            result = client.post(
+                f"/applications/{aid}/transition", headers=hr,
+                json=dict(targetStatus="REJECTED", remark="已结束招聘"),
+            ).raise_for_status()
+            rejected.append(result.json()["data"]["status"])
+            self.send_response(response_status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"engine":"fallback","data":{"overallScore":82}}')
+
+    with HTTPServer(("127.0.0.1", 18200), Matcher) as server, ThreadPoolExecutor(1) as pool:
+        server.timeout = 10
+        for response_status in (200, 503):
+            job = client.post("/jobs", headers=hr, json=JOB).raise_for_status().json()["data"]
+            request = pool.submit(server.handle_request)
+            app = client.post(
+                "/applications", headers=cand,
+                json=dict(jobId=job["id"], jobTitle=job["title"], resumeId=resume_id),
+            ).raise_for_status().json()["data"]
+            request.result()
+            assert rejected.pop() == "REJECTED"
+            assert app["status"] == "REJECTED", f"迟到的匹配响应 {response_status} 覆盖了拒绝状态 {app['status']}"
+            assert app["hrRemark"] == "已结束招聘" and app["matchScore"] is None
+            logs = client.get(f"/applications/{app['id']}/logs", headers=hr).json()["data"]
+            assert [row["toStatus"] for row in logs] == ["SUBMITTED", "REJECTED"]
+    print("并发拒绝通过，评分成功和 Java 降级均保留终态与备注")
 
 
 def verify_outages(stack):
@@ -42,6 +89,7 @@ def verify_outages(stack):
         offline = c.post("/dict", headers=admin, json={"canonicalTerm": term, "dictType": "SKILL"})
         assert offline.status_code == 503, "AI 断连不应提示词典同步成功"
         assert not any(d["canonicalTerm"] == term for d in c.get("/dict", headers=admin).json()["data"])
+        verify_rejection_during_matching(c, hr, cand, role_id)
         stack.restart("ai")
         assert c.get("/bff/admin/overview", headers=admin).json()["data"]["partial"] is False
         assert c.post(f"/resumes/{role_id}/ai-diagnose", headers=cand).status_code == 200

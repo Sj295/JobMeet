@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.regex.Pattern;
 
 @RestController
 public class JobController {
@@ -191,7 +192,7 @@ public class JobController {
         JobPosting saved = jobRepository.save(job);
 
         publishEsSyncEvent(saved);
-        return Result.ok("职位发布成功并已触发 ES 索引同步", saved);
+        return Result.ok("职位发布成功", saved);
     }
 
     @PutMapping("/api/jobs/{id}")
@@ -311,9 +312,19 @@ public class JobController {
         throw new BizException(40001, "薪资必须为正整数，单位为千元");
     }
 
-    /**
-     * 意图搜索：调用 Python 智能体 2（意图分类 + Redis 词典 + 向量化），结合结构化过滤与相关性打分排序。
-     */
+    // 与 Python parse_monthly_salary 使用同一单位和区间规则。提取与清除复用正则，避免漏掉薪资过滤。
+    private static final String AMOUNT = "(\\d{1,6}(?:\\.\\d{1,2})?)";
+    private static final String UNIT = "([kK千]元?|万元?|元)";
+    private static final Pattern MONTHLY_SALARY = Pattern.compile(
+            "(?<![\\d.])(?:" + AMOUNT + "\\s*" + UNIT + "?\\s*[-~到至]\\s*)?"
+            + AMOUNT + "\\s*" + UNIT + "(?![a-zA-Z0-9])\\s*(及以下|以下|以内|封顶|以上|起|左右|\\+)?");
+
+    private static int monthlyK(String amount, String unit) {
+        double factor = unit.startsWith("万") ? 10 : ("元".equals(unit) ? 0.001 : 1);
+        return Math.max(1, (int) Math.round(Double.parseDouble(amount) * factor));
+    }
+
+    /** 意图搜索：用结构化条件过滤在招职位，再按文本相关性排序。 */
     @GetMapping("/api/jobs/search")
     public Result<Map<String, Object>> intentSearch(@RequestParam(defaultValue = "") String q) {
         String trimmedQuery = q == null ? "" : q.trim();
@@ -347,27 +358,21 @@ public class JobController {
         final String targetCity = (rawTargetCity == null || rawTargetCity.isBlank()) ? null : rawTargetCity;
         Integer rawSalaryMin = intent.get("salaryMin") instanceof Number n ? n.intValue() : null;
         Integer rawSalaryMax = intent.get("salaryMax") instanceof Number n ? n.intValue() : null;
-        if (rawSalaryMin == null && rawSalaryMax == null && !trimmedQuery.isBlank()) {
-            java.util.regex.Matcher rangeM = java.util.regex.Pattern.compile("(\\d{1,3})\\s*[kK千]?\\s*[-~到至]\\s*(\\d{1,3})\\s*[kK千]").matcher(trimmedQuery);
-            java.util.regex.Matcher maxM = java.util.regex.Pattern.compile("(\\d{1,3})\\s*[kK千]\\s*(?:以下|以内|封顶|及以下)").matcher(trimmedQuery);
-            java.util.regex.Matcher minM = java.util.regex.Pattern.compile("(\\d{1,3})\\s*[kK千]\\s*(?:以上|\\+|起)?").matcher(trimmedQuery);
-            if (rangeM.find()) {
-                int s1 = Integer.parseInt(rangeM.group(1));
-                int s2 = Integer.parseInt(rangeM.group(2));
-                rawSalaryMin = Math.min(s1, s2);
-                rawSalaryMax = Math.max(s1, s2);
-            } else if (maxM.find()) {
-                rawSalaryMax = Integer.parseInt(maxM.group(1));
-            } else if (minM.find()) {
-                rawSalaryMin = Integer.parseInt(minM.group(1));
+        var salary = MONTHLY_SALARY.matcher(trimmedQuery);
+        if (rawSalaryMin == null && rawSalaryMax == null && salary.find()) {
+            int end = monthlyK(salary.group(3), salary.group(4));
+            if (salary.group(1) != null) {
+                int start = monthlyK(salary.group(1), Objects.requireNonNullElse(salary.group(2), salary.group(4)));
+                rawSalaryMin = Math.min(start, end);
+                rawSalaryMax = Math.max(start, end);
+            } else if (Set.of("以下", "以内", "封顶", "及以下").contains(Objects.toString(salary.group(5), ""))) {
+                rawSalaryMax = end;
+            } else {
+                rawSalaryMin = end;
             }
         }
-        final Integer salaryMin = rawSalaryMin == null
-                ? null
-                : (rawSalaryMin >= 1000 ? Integer.valueOf(rawSalaryMin / 1000) : rawSalaryMin);
-        final Integer salaryMax = rawSalaryMax == null
-                ? null
-                : (rawSalaryMax >= 1000 ? Integer.valueOf(rawSalaryMax / 1000) : rawSalaryMax);
+        final Integer salaryMin = rawSalaryMin;
+        final Integer salaryMax = rawSalaryMax;
         if (!trimmedQuery.isBlank()) {
             intent.put("city", targetCity);
             intent.put("salaryMin", salaryMin);
@@ -392,14 +397,12 @@ public class JobController {
             }
         }
         // 清理已抽取的城市、薪资、年限与泛修饰词后再拆词，解决 "北京25k以上" / "上海3年Java" 无空格搜索返回 0 条的问题
-        String residualQuery = trimmedQuery.toLowerCase();
+        String residualQuery = Objects.toString(intent.get("queryWithoutCity"), trimmedQuery).toLowerCase(Locale.ROOT);
         if (targetCity != null) {
             residualQuery = residualQuery.replace(targetCity.toLowerCase() + "市", " ")
                     .replace(targetCity.toLowerCase(), " ");
         }
-        residualQuery = residualQuery
-                .replaceAll("\\d+(?:\\.\\d+)?\\s*[kK千万]?\\s*[-~到至]\\s*\\d+(?:\\.\\d+)?\\s*[kK千万]?", " ")
-                .replaceAll("\\d+(?:\\.\\d+)?\\s*[kK千万]\\s*(?:以上|以下|以内|封顶|及以下|起|左右|\\+)?", " ")
+        residualQuery = MONTHLY_SALARY.matcher(residualQuery).replaceAll(" ")
                 .replaceAll("\\d+(?:\\.\\d+)?\\s*(?:[-~到至]\\s*\\d+(?:\\.\\d+)?)?\\s*年(?:以上|以下|以内|左右|经验|工作经验)?", " ")
                 .replaceAll("(高薪|急聘|急招|附近|不限|全国|岗位|职位|工作|月薪|薪资|工资|待遇)", " ")
                 .replaceAll("(我想要?|我希望|想在|帮我|请问|请帮忙|找一[份个]|推荐|有没有|有哪些|求职|招聘|搜索)", " ");

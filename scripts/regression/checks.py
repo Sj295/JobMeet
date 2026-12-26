@@ -257,6 +257,32 @@ def test_search(api, text, city, low, high):
         assert job["status"] == "OPEN"
 
 
+@pytest.mark.parametrize(("query", "reference"), [
+    ("魔都", "上海"), ("SH", "上海"), ("我想在帝都找工作", "北京"),
+    ("帝都 外科医生", "北京 外科医生"), ("北京9万以上", "北京90K以上"),
+    ("北京月薪2.5万元以上", "北京25K以上"), ("北京 6000-12000元", "北京 6-12K"),
+])
+def test_equivalent_job_filters(api, query, reference):
+    def search(text):
+        data = api(None, "GET", "/jobs/search", params={"q": text})
+        intent = data["parsedIntent"]
+        return (intent["city"], intent["salaryMin"], intent["salaryMax"],
+                {item["job"]["id"] for item in data["items"]})
+
+    assert search(query) == search(reference)
+
+
+def test_dynamic_city_alias_search(api):
+    row = dict(dictType="CITY", canonicalTerm="测试城", synonyms=["临时城区"])
+    saved = api("admin", "POST", "/dict", row)
+    try:
+        job = api("hr", "POST", "/jobs", {**JOB, "city": row["canonicalTerm"]})
+        result = api(None, "GET", "/jobs/search", params={"q": "临时城区"})
+        assert [x["job"]["id"] for x in result["items"]] == [job["id"]]
+    finally:
+        api("admin", "DELETE", f"/dict/{saved['id']}")
+
+
 def test_dictionary_round_trip(api):
     term = "QA" + uuid4().hex[:7]
     row = dict(dictType="SKILL", canonicalTerm=term, synonyms=["测试自动化协议"])

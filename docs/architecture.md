@@ -8,6 +8,8 @@
 
 ## 2. Nacos AP / CP 模式选型
 
+下表是选型考虑。本地可选开启实例注册，当前网关和服务间调用使用配置的 HTTP 地址。注册健康检查不覆盖动态路由和配置中心的规则下发。
+
 | 场景 | 一致性模式 | 底层协议 | 工程原因 |
 | :--- | :---: | :---: | :--- |
 | 业务微服务临时实例注册 (`ephemeral=true`) | **AP** | Distro | 招聘高峰期需优先保障网关与 BFF 持续发现可用实例，允许短暂最终一致 |
@@ -28,7 +30,8 @@ SUBMITTED ──► MATCHING ──► SCREENED ──► INTERVIEW_INVITED ─�
 ## 4. 全链路幂等与回调防重
 
 1. **简历投递幂等**依赖数据库的 `(candidate_id, job_id)` 和 `idempotency_key` 唯一索引。进程内的 `IdempotencyGuard` 用短时锁拦截重复请求。复用幂等键时，候选人和岗位必须同时匹配。
-2. **AI 异步评分回调幂等**：Python AI Worker 完成人岗匹配或 AI 面试报告生成后，携带确定性 `eventId` 经由 Kafka 或内部回调接口（校验 `X-Internal-Token`）回写 Java 服务；Java 侧通过 `application_event_log.event_id` 唯一键保证同一事件多次投递只生效一次。
+2. **人岗匹配幂等**　同步评分、Kafka 消费后的 HTTP 回调和 Java 本地降级共用 `match-{投递ID}`。评分写入前在短事务中加行锁、重读当前状态并检查 `application_event_log.event_id`。同一事件只生效一次，已拒绝或已进入面试及后续阶段的投递忽略迟到的评分。处于初筛完成阶段时仍支持新事件重新评分。
+3. **面试评分回调**　面试服务在会话上记录 `callbackEventId`，重复事件直接返回已有会话。两类内部 HTTP 评分回调均校验 `X-Internal-Token`。
 
 投递服务根据职位服务和简历服务的记录核对候选人、职位状态、招聘企业和技能。招聘方只可查看投递到本企业的简历。面试和 Offer 均验证关联投递，推进到已评估、已发 Offer、已入职时还会核对实际面试或 Offer 记录。
 

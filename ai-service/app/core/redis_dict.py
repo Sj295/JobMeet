@@ -140,18 +140,27 @@ class IntentDictionaryService:
         return {"dictType": norm_type, "canonicalTerm": norm_term, "removed": removed, "syncedRedis": synced_redis}
 
     @staticmethod
-    def _alias_matches(alias: str, lowered_text: str, category: str = "") -> bool:
-        alias = alias.strip().lower()
-        if not alias:
-            return False
+    def _alias_pattern(alias: str, category: str) -> str:
         if ASCII_ALIAS_RE.match(alias):
             # 2 字母城市简写（如 cd/sh/bj）禁止在斜杠组合（如 ci/cd）中误匹配；技能与岗位允许斜杠分隔（如 Java/Python）
             if category == "CITY" and len(alias) <= 2:
                 pattern = r"(?<![a-z0-9/])" + re.escape(alias) + r"(?![a-z0-9/])"
             else:
                 pattern = r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])"
-            return re.search(pattern, lowered_text) is not None
-        return alias in lowered_text
+            return pattern
+        return re.escape(alias)
+
+    @classmethod
+    def _alias_matches(cls, alias: str, lowered_text: str, category: str = "") -> bool:
+        alias = alias.strip().lower()
+        return bool(alias and alias in lowered_text and re.search(cls._alias_pattern(alias, category), lowered_text))
+
+    def without_city(self, query: str, city: str) -> str:
+        """按词典识别时的分词边界去掉城市原词，保留未知职位和公司名。"""
+        aliases = self._get_cached_dictionary().get("CITY", {}).get(city, [])
+        terms = sorted({term.strip().lower() for term in [city, *aliases] if term.strip()}, key=len, reverse=True)
+        pattern = "|".join(self._alias_pattern(term, "CITY") for term in terms)
+        return re.sub(f"(?:{pattern})市?", " ", query, flags=re.IGNORECASE).strip() if pattern else query
 
     def match_terms(self, text: str) -> dict[str, list[str]]:
         lowered = text.lower()

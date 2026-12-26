@@ -1,7 +1,6 @@
 """智能体 4：人岗智能匹配与评估 Agent (向量检索 + LLM 语义评估 + 规则权重兜底 + 异步回调)."""
 
 import time
-import uuid
 from typing import Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
@@ -11,7 +10,7 @@ from app.core.embeddings import cosine_similarity, embed_texts
 from app.core.llm_factory import invoke_llm_json
 from app.core.metrics import metrics_store
 from app.fallback.engine import (
-    RECOMMENDATION_LABELS,
+    format_match_summary,
     compute_match_recommendation,
     fallback_match_evaluate,
 )
@@ -70,29 +69,7 @@ async def vector_similarity_node(state: MatchState) -> MatchUpdate:
     vecs, vec_engine = await embed_texts([job_text, cand_text])
     v_job, v_cand = vecs[0], vecs[1]
     sim = cosine_similarity(v_job, v_cand, neural=(vec_engine == "llm"))
-    base = fallback_match_evaluate(req)
-    recomputed_overall = round(
-        min(
-            100.0,
-            max(
-                0.0,
-                base.skillScore * 0.50
-                + base.experienceScore * 0.25
-                + base.educationScore * 0.15
-                + (sim * 100.0) * 0.10,
-            ),
-        ),
-        1,
-    )
-    recomputed_rec = compute_match_recommendation(recomputed_overall)
-    baseline = base.model_copy(
-        update={
-            "vectorSimilarity": sim,
-            "overallScore": recomputed_overall,
-            "recommendation": recomputed_rec,
-            "summary": f"候选人【{req.candidateName}】与岗位【{req.jobTitle}】综合匹配度 {recomputed_overall} 分（{RECOMMENDATION_LABELS.get(recomputed_rec, recomputed_rec)}）。",
-        }
-    )
+    baseline = fallback_match_evaluate(req, similarity=sim)
     return {
         "vector_sim": sim,
         "baseline": baseline,
@@ -138,7 +115,7 @@ async def evaluate_node(state: MatchState) -> MatchUpdate:
             strengths=llm_res.strengths or baseline.strengths,
             gaps=llm_res.gaps or baseline.gaps,
             recommendation=expected_rec,
-            summary=(llm_res.summary or "").strip() or baseline.summary,
+            summary=(llm_res.summary or "").strip() or format_match_summary(req, overall),
         )
     return {
         "result": result,
@@ -158,7 +135,7 @@ async def callback_node(state: MatchState) -> MatchUpdate:
         raise RuntimeError("匹配回调前缺少评估结果")
     payload = {
         "applicationId": req.applicationId,
-        "eventId": req.eventId or f"match-{req.applicationId}-{uuid.uuid4().hex[:8]}",
+        "eventId": req.eventId or f"match-{req.applicationId}",
         "matchScore": state["result"].overallScore,
         "engine": state.get("engine", "fallback"),
         "detail": state["result"].model_dump(),
